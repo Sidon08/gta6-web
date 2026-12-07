@@ -1026,6 +1026,16 @@ export class AtmosphereController {
       this.removeDynamicLight(lightId);
     }
 
+    this.scene.remove(
+      this.rainMesh,
+      this.skyMesh,
+      this.sunLight,
+      this.sunLight.target,
+      this.lightningLight,
+      this.hemiLight,
+      this.ambientLight
+    );
+
     this.rainMesh.geometry.dispose();
     this.rainMaterial.dispose();
     this.skyMesh.geometry.dispose();

@@ -398,9 +398,10 @@ export async function createOceanMeshController(
       const uShallowColor = tsl.uniform(new THREE.Color(0x16b8c4));
       const uDeepColor = tsl.uniform(new THREE.Color(0x04395e));
 
-      const posWorld = tsl.positionWorld;
+      // Use positionGeometry (ocean mesh sits at world origin) so positionNode does not create a circular dependency on positionLocal.
+      const basePos = tsl.positionGeometry;
       const shoreT = tsl.clamp(
-        posWorld.x.sub(WORLD_BOUNDS.OCEAN_SHORELINE_X - 15).div(60.0),
+        basePos.x.sub(WORLD_BOUNDS.OCEAN_SHORELINE_X - 15).div(60.0),
         0.0,
         1.0
       );
@@ -416,9 +417,9 @@ export async function createOceanMeshController(
 
       for (const wave of GERSTNER_WAVES) {
         const a = ampScale.mul(wave.amplitude);
-        const phase = posWorld.x
+        const phase = basePos.x
           .mul(wave.dirX)
-          .add(posWorld.z.mul(wave.dirZ))
+          .add(basePos.z.mul(wave.dirZ))
           .mul(wave.waveNumber)
           .sub(uTime.mul(wave.angularFreq));
         const cp = tsl.cos(phase);
@@ -441,25 +442,26 @@ export async function createOceanMeshController(
         transparent: true,
       });
 
-      material.positionNode = tsl.positionLocal.add(tsl.vec3(dispX, dispY, dispZ));
+      material.positionNode = basePos.add(tsl.vec3(dispX, dispY, dispZ));
       material.normalNode = tsl.normalize(tsl.vec3(normX, normY, normZ));
 
+      const fragWorld = tsl.positionWorld;
       const depthBlend = tsl.smoothstep(
         WORLD_BOUNDS.OCEAN_SHORELINE_X,
         WORLD_BOUNDS.OCEAN_SHORELINE_X + 160,
-        posWorld.x
+        fragWorld.x
       );
       const baseWaterColor = tsl.mix(uShallowColor, uDeepColor, depthBlend);
-      const shoreDist = tsl.abs(posWorld.x.sub(WORLD_BOUNDS.OCEAN_SHORELINE_X).sub(dispX));
+      const shoreDist = tsl.abs(fragWorld.x.sub(WORLD_BOUNDS.OCEAN_SHORELINE_X));
       const shoreBand = tsl.float(1.0).sub(tsl.smoothstep(2.0, 24.0, shoreDist));
-      const crest = tsl.smoothstep(0.32, 0.95, dispY.div(tsl.max(0.25, uWaveAmpScale)));
+      const crest = tsl.smoothstep(0.32, 0.95, fragWorld.y.div(tsl.max(0.25, uWaveAmpScale)));
       const foamMix = tsl.clamp(shoreBand.mul(0.75).add(crest.mul(0.5)), 0.0, 1.0);
       material.colorNode = tsl.mix(baseWaterColor, tsl.vec3(0.9, 0.96, 0.98), foamMix);
 
       const shoreAlpha = tsl.smoothstep(
         WORLD_BOUNDS.OCEAN_SHORELINE_X - 10,
         WORLD_BOUNDS.OCEAN_SHORELINE_X + 4,
-        posWorld.x
+        fragWorld.x
       );
       material.opacityNode = shoreAlpha.mul(tsl.float(0.9));
 

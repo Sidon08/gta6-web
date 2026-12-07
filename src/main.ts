@@ -240,6 +240,13 @@ export class GameRuntime {
     if (this.initialized) return;
 
     await this.renderEngine.init();
+    if (typeof window !== 'undefined') {
+      this.renderEngine.resize(
+        window.innerWidth,
+        window.innerHeight,
+        window.devicePixelRatio || 1
+      );
+    }
     await this.physics.init();
     await this.worldSystem.init();
     await this.ai.init();
@@ -968,18 +975,63 @@ export class GameRuntime {
   }
 }
 
+function renderBootErrorBanner(err: unknown): void {
+  console.error('[Project Leonida] Boot failed:', err);
+  if (typeof document === 'undefined') return;
+  const root =
+    document.getElementById('ui-root') ??
+    (() => {
+      const el = document.createElement('div');
+      el.id = 'ui-root';
+      document.body?.appendChild(el);
+      return el;
+    })();
+  const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  const stack = err instanceof Error && err.stack ? err.stack : '';
+  const banner = document.createElement('div');
+  banner.setAttribute('role', 'alert');
+  banner.style.cssText =
+    'position:fixed;top:24px;left:50%;transform:translateX(-50%);max-width:min(720px,92vw);' +
+    'padding:16px 20px;border-radius:10px;background:rgba(16,8,24,0.94);' +
+    'border:1px solid #ff2e97;color:#ffe4f2;font-family:monospace;font-size:13px;' +
+    'line-height:1.5;box-shadow:0 0 28px rgba(255,46,151,0.35);pointer-events:auto;z-index:9999;';
+  const title = document.createElement('div');
+  title.style.cssText = 'font-weight:700;color:#ff5cb3;margin-bottom:6px;font-size:14px;';
+  title.textContent = 'PROJECT LEONIDA — INITIALIZATION ERROR';
+  const body = document.createElement('div');
+  body.textContent = message;
+  banner.appendChild(title);
+  banner.appendChild(body);
+  if (stack) {
+    const pre = document.createElement('pre');
+    pre.style.cssText =
+      'margin:8px 0 0;padding:8px;max-height:180px;overflow:auto;background:rgba(0,0,0,0.45);' +
+      'border-radius:6px;font-size:11px;color:#b8c7e0;white-space:pre-wrap;word-break:break-word;';
+    pre.textContent = stack;
+    banner.appendChild(pre);
+  }
+  root.appendChild(banner);
+}
+
 export async function bootGame(): Promise<GameRuntime> {
   const runtime = new GameRuntime();
-  await runtime.init();
-  runtime.startLoop();
-  return runtime;
+  try {
+    await runtime.init();
+    runtime.startLoop();
+    return runtime;
+  } catch (err) {
+    renderBootErrorBanner(err);
+    throw err;
+  }
 }
 
 const maybeProcess = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
 const isVitest = Boolean(maybeProcess?.env?.['VITEST']);
 if (!isVitest && typeof window !== 'undefined' && typeof document !== 'undefined') {
   const start = (): void => {
-    void bootGame();
+    bootGame().catch(() => {
+      // Error already logged and surfaced in #ui-root by renderBootErrorBanner
+    });
   };
   if (document.readyState === 'loading') {
     window.addEventListener('DOMContentLoaded', start, { once: true });

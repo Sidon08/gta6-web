@@ -55,6 +55,7 @@ export function createWebGLPostProcessing(
   composer.addPass(outputPass);
 
   let isBloomActive = bloomEnabled;
+  let composerBroken = false;
 
   return {
     setBloomEnabled(enabled: boolean): void {
@@ -69,11 +70,17 @@ export function createWebGLPostProcessing(
       bloomPass.resolution.set(w, h);
     },
     render(frameDt: number): void {
-      if (!isBloomActive) {
+      if (!isBloomActive || composerBroken) {
         renderer.render(scene, camera);
         return;
       }
-      composer.render(frameDt);
+      try {
+        composer.render(frameDt);
+      } catch (err) {
+        composerBroken = true;
+        console.warn('[RenderEngine] WebGL post-processing fallback to direct render:', err);
+        renderer.render(scene, camera);
+      }
     },
     dispose(): void {
       bloomPass.dispose();
@@ -108,13 +115,16 @@ export async function createWebGPUPostProcessing(
     );
 
     let isBloomActive = bloomEnabled;
+    let hasRendered = false;
+    let pipelineBroken = false;
+
     postProcessing.outputNode = bloomEnabled
       ? scenePassColor.add(bloomPass)
       : scenePassColor;
 
     return {
       setBloomEnabled(enabled: boolean): void {
-        if (isBloomActive === enabled) return;
+        if (isBloomActive === enabled || pipelineBroken) return;
         isBloomActive = enabled;
         postProcessing.outputNode = enabled
           ? scenePassColor.add(bloomPass)
@@ -122,17 +132,29 @@ export async function createWebGPUPostProcessing(
         postProcessing.needsUpdate = true;
       },
       resize(newWidth: number, newHeight: number, newPixelRatio: number): void {
-        bloomPass.setSize(
-          Math.max(1, Math.floor(newWidth * newPixelRatio)),
-          Math.max(1, Math.floor(newHeight * newPixelRatio))
-        );
+        if (!hasRendered || pipelineBroken || !isBloomActive) return;
+        try {
+          bloomPass.setSize(
+            Math.max(1, Math.floor(newWidth * newPixelRatio)),
+            Math.max(1, Math.floor(newHeight * newPixelRatio))
+          );
+        } catch {
+          // BloomNode.updateBefore() resizes render targets on the next render frame.
+        }
       },
       render(): void {
-        if (!isBloomActive) {
+        if (!isBloomActive || pipelineBroken) {
           typedRenderer.render(scene, camera);
           return;
         }
-        postProcessing.render();
+        try {
+          postProcessing.render();
+          hasRendered = true;
+        } catch (err) {
+          pipelineBroken = true;
+          console.warn('[RenderEngine] WebGPU PostProcessing fallback to direct render:', err);
+          typedRenderer.render(scene, camera);
+        }
       },
       dispose(): void {
         postProcessing.dispose();

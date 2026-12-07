@@ -98,8 +98,16 @@ export class RenderEngine implements IRenderEngine {
     this.config = config;
     this._graphicsSettings = { ...config.initialQuality };
 
-    const width = config.canvas?.width || (typeof window !== 'undefined' ? window.innerWidth : 1280);
-    const height = config.canvas?.height || (typeof window !== 'undefined' ? window.innerHeight : 720);
+    const fallbackW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const fallbackH = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const width =
+      config.canvas?.clientWidth ||
+      (typeof window === 'undefined' ? config.canvas?.width : 0) ||
+      fallbackW;
+    const height =
+      config.canvas?.clientHeight ||
+      (typeof window === 'undefined' ? config.canvas?.height : 0) ||
+      fallbackH;
     this._viewportWidth = Math.max(1, width);
     this._viewportHeight = Math.max(1, height);
     this._devicePixelRatio = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
@@ -490,7 +498,14 @@ export class RenderEngine implements IRenderEngine {
     }
 
     if (this.postProcessing && this._graphicsSettings.bloomEnabled) {
-      this.postProcessing.render(dt);
+      try {
+        this.postProcessing.render(dt);
+      } catch (err) {
+        console.warn('[RenderEngine] PostProcessing failed mid-frame, falling back to direct render:', err);
+        this.postProcessing.dispose();
+        this.postProcessing = null;
+        this.renderer.render(this.scene, this.cameraController.camera);
+      }
     } else {
       this.renderer.render(this.scene, this.cameraController.camera);
     }
