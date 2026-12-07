@@ -225,8 +225,8 @@ export class PhysicsSABBufferPair {
  * or uses explicit callbacks / procedural Ocean Beach shoreline defaults when unpopulated.
  */
 export class HeightWaterLookup {
-  private readonly heights: Float32Array | null;
-  private readonly waterDepths: Float32Array | null;
+  private heights: Float32Array | null;
+  private waterDepths: Float32Array | null;
   private readonly getGroundCallback: ((x: number, z: number) => number) | undefined;
   private readonly getWaterCallback: ((x: number, z: number) => number) | undefined;
 
@@ -237,7 +237,12 @@ export class HeightWaterLookup {
   ) {
     this.getGroundCallback = getGroundHeightAt;
     this.getWaterCallback = getWaterDepthAt;
+    this.heights = null;
+    this.waterDepths = null;
+    this.setHeightWaterSAB(heightWaterSAB);
+  }
 
+  setHeightWaterSAB(heightWaterSAB: SharedArrayBuffer | null): void {
     const cells = HEIGHT_WATER_GRID_SIZE * HEIGHT_WATER_GRID_SIZE;
     const expectedMinBytes = cells * Float32Array.BYTES_PER_ELEMENT * 2;
     if (heightWaterSAB !== null && heightWaterSAB.byteLength >= expectedMinBytes) {
@@ -275,14 +280,23 @@ export class HeightWaterLookup {
     }
     if (this.heights !== null) {
       const idx = this.worldToGridIndex(worldX, worldZ);
-      return this.heights[idx] ?? 0;
+      return this.heights[idx] ?? 2.0;
     }
-    // Procedural Ocean Beach shoreline slope east of X = 340
-    if (worldX > WORLD_BOUNDS.OCEAN_SHORELINE_X) {
-      const distOffshore = worldX - WORLD_BOUNDS.OCEAN_SHORELINE_X;
-      return -Math.min(18, distOffshore * 0.08);
+    // Vice City fallback terrain matching src/world/terrain.ts
+    if (worldX < -140) {
+      return 2.0;
     }
-    return 0;
+    if (worldX <= 60) {
+      if (Math.abs(worldZ) <= 18) {
+        return 2.0 + Math.sin(((worldX + 140) / 200) * Math.PI) * 6.5;
+      }
+      return -4.0;
+    }
+    if (worldX <= WORLD_BOUNDS.OCEAN_SHORELINE_X) {
+      return 2.0;
+    }
+    const distOffshore = worldX - WORLD_BOUNDS.OCEAN_SHORELINE_X;
+    return Math.max(-18, 2.0 - distOffshore * 0.08);
   }
 
   getWaterDepth(worldX: number, worldZ: number, simTimeSec: number): number {
@@ -293,12 +307,17 @@ export class HeightWaterLookup {
       const idx = this.worldToGridIndex(worldX, worldZ);
       return this.waterDepths[idx] ?? 0;
     }
+    if (worldX >= -140 && worldX <= 60 && Math.abs(worldZ) > 18) {
+      return 4.0;
+    }
     if (worldX > WORLD_BOUNDS.OCEAN_SHORELINE_X) {
       const distOffshore = worldX - WORLD_BOUNDS.OCEAN_SHORELINE_X;
+      const groundY = Math.max(-18, 2.0 - distOffshore * 0.08);
+      if (groundY >= 0) return 0;
       const waveHeight =
         0.18 * Math.sin(worldX * 0.12 + simTimeSec * 1.4) +
         0.1 * Math.cos(worldZ * 0.16 - simTimeSec * 1.1);
-      return Math.max(0, Math.min(18, distOffshore * 0.08) + waveHeight);
+      return Math.max(0, -groundY + waveHeight);
     }
     return 0;
   }

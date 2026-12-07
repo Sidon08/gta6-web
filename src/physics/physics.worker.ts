@@ -201,6 +201,11 @@ async function handleMessage(
       break;
     }
 
+    case 'setHeightWaterSAB': {
+      core?.setHeightWaterSAB(msg.sab);
+      break;
+    }
+
     case 'raycast': {
       if (core === null) return;
       const hit = core.raycastSync(msg.query);

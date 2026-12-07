@@ -146,7 +146,7 @@ export class GameRuntime {
     sprint: false,
     space: false,
     cameraYawRad: Math.PI,
-    cameraPitchRad: 0.22,
+    cameraPitchRad: 0.14,
     sirenOn: false,
   };
 
@@ -214,6 +214,7 @@ export class GameRuntime {
       physics: this.physics,
       scene: this.renderEngine.getScene(),
       enableWorker: preferWorkers,
+      initialAnchor: { x: 262, y: 2.2, z: 22 },
     });
 
     this.ai = new AISystem({
@@ -249,6 +250,7 @@ export class GameRuntime {
     }
     await this.physics.init();
     await this.worldSystem.init();
+    this.physics.setHeightWaterSAB(this.worldSystem.heightWaterSAB);
     await this.ai.init();
     await this.gameplay.init();
     await this.audio.init();
@@ -359,6 +361,7 @@ export class GameRuntime {
     this.renderEngine.render(alpha, frameDt);
     this.updateAudioFrame();
     this.pushHudSnapshot();
+    this.ui.update(frameDt, alpha);
   }
 
   public dispose(): void {

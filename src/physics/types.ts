@@ -142,6 +142,7 @@ export type PhysicsWorkerRequest =
     }
   | { readonly type: 'unregisterChunk'; readonly chunkKey: string }
   | { readonly type: 'setRoadWetness'; readonly wetness: number }
+  | { readonly type: 'setHeightWaterSAB'; readonly sab: SharedArrayBuffer | null }
   | { readonly type: 'raycast'; readonly requestId: number; readonly query: RaycastQuery }
   | {
       readonly type: 'applyImpulse';

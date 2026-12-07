@@ -57,6 +57,7 @@ export class PhysicsSystem implements IPhysicsSystem {
   private readonly eventBus: IEventBus | null;
 
   private readonly sabBuffers: PhysicsSABBufferPair;
+  private heightWaterSAB: SharedArrayBuffer | null;
   private backendMode: PhysicsBackendMode = 'main-deterministic';
 
   private worker: Worker | null = null;
@@ -95,6 +96,7 @@ export class PhysicsSystem implements IPhysicsSystem {
     this.maxVehicles = options.maxVehicles ?? ECS_LIMITS.MAX_VEHICLES;
     this.fixedStepSeconds = options.fixedStepSeconds ?? PERFORMANCE_BUDGET.fixedStepSeconds;
     this.eventBus = options.eventBus ?? null;
+    this.heightWaterSAB = options.heightWaterSAB ?? null;
 
     this.sabBuffers = new PhysicsSABBufferPair(
       options.transformSAB ?? null,
@@ -134,7 +136,7 @@ export class PhysicsSystem implements IPhysicsSystem {
         this.syncQueryMirror = new PhysicsSimulationCore({
           transformSAB: null,
           wheelSAB: null,
-          heightWaterSAB: this.options.heightWaterSAB ?? null,
+          heightWaterSAB: this.heightWaterSAB,
           maxEntities: this.maxEntities,
           maxVehicles: this.maxVehicles,
           fixedStepSeconds: this.fixedStepSeconds,
@@ -219,7 +221,7 @@ export class PhysicsSystem implements IPhysicsSystem {
             wheelSAB: this.sabBuffers.isShared
               ? (this.sabBuffers.wheelBuffer as SharedArrayBuffer)
               : null,
-            heightWaterSAB: this.options.heightWaterSAB ?? null,
+            heightWaterSAB: this.heightWaterSAB,
             maxEntities: this.maxEntities,
             maxVehicles: this.maxVehicles,
             fixedStepSeconds: this.fixedStepSeconds,
@@ -240,7 +242,7 @@ export class PhysicsSystem implements IPhysicsSystem {
       wheelSAB: this.sabBuffers.isShared
         ? (this.sabBuffers.wheelBuffer as SharedArrayBuffer)
         : null,
-      heightWaterSAB: this.options.heightWaterSAB ?? null,
+      heightWaterSAB: this.heightWaterSAB,
       maxEntities: this.maxEntities,
       maxVehicles: this.maxVehicles,
       fixedStepSeconds: this.fixedStepSeconds,
@@ -632,6 +634,16 @@ export class PhysicsSystem implements IPhysicsSystem {
       return;
     }
     this.fallbackCore?.setRoadWetness(wetness);
+  }
+
+  setHeightWaterSAB(sab: SharedArrayBuffer | null): void {
+    this.heightWaterSAB = sab;
+    this.syncQueryMirror?.setHeightWaterSAB(sab);
+    if (this.worker !== null) {
+      this.postToWorker({ type: 'setHeightWaterSAB', sab });
+      return;
+    }
+    this.fallbackCore?.setHeightWaterSAB(sab);
   }
 
   async raycast(query: RaycastQuery): Promise<RaycastHit> {

@@ -180,4 +180,22 @@ describe('Project Leonida Full Integration', () => {
     expect(runtime.worldSystem.getWaterDepthAt(500, 0)).toBeGreaterThan(0);
     expect(runtime.worldSystem.getDistrictAt(220, 0)).toBe('vice_strip');
   });
+
+  it('keeps Lucia and her personal vehicle grounded above LAND_ELEVATION_Y over 180 ticks', async () => {
+    runtime = new GameRuntime({ preferWebGPU: false, preferWorkers: false });
+    await runtime.init();
+
+    for (let i = 0; i < 180; i++) {
+      runtime.stepFrame(1 / 60);
+    }
+
+    const lucia = runtime.gameplay.getProtagonist('lucia');
+    expect(lucia.position.y).toBeGreaterThanOrEqual(2.0);
+    expect(lucia.position.y).toBeLessThan(6.0);
+
+    const vehTransform = runtime.gameplay.protagonists.getPersonalVehicleTransform('lucia');
+    expect(vehTransform).not.toBeNull();
+    expect(vehTransform!.position.y).toBeGreaterThanOrEqual(2.0);
+    expect(vehTransform!.position.y).toBeLessThan(6.0);
+  });
 });

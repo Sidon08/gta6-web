@@ -398,7 +398,7 @@ export class PhysicsCharacterController {
 
     // Ocean swimming transition when waterSubmersion > 0.5
     if (this.waterSubmersion > 0.5) {
-      this.stepSwimming(dt, moveDirX, moveDirZ, inputMag, waterSurfaceY);
+      this.stepSwimming(dt, moveDirX, moveDirZ, inputMag, waterSurfaceY, groundY);
       return;
     }
 
@@ -520,6 +520,19 @@ export class PhysicsCharacterController {
         const normal = col?.normal1 ?? { x: 0, y: 1, z: 0 };
         this.onImpactSpeedDelta(dv, normal);
         return;
+      }
+
+      // Terrain floor safety net: prevent falling below HeightWaterLookup terrain
+      // when crossing chunk seams or before static colliders arrive
+      const minCenterY = groundY + this.heightMeters * 0.5;
+      if (
+        this.pos.y < minCenterY - 0.08 ||
+        (this.pos.y <= minCenterY + 0.02 && this.vel.y <= 0)
+      ) {
+        this.pos.y = minCenterY;
+        this.vel.y = 0;
+        this.isGrounded = true;
+        this.rapierBody.setTranslation(this.pos, true);
       }
 
       this.rapierBody.setNextKinematicTranslation(this.pos);
@@ -661,7 +674,8 @@ export class PhysicsCharacterController {
     moveDirX: number,
     moveDirZ: number,
     inputMag: number,
-    waterSurfaceY: number
+    waterSurfaceY: number,
+    groundY: number
   ): void {
     this.locomotion = 'swimming';
     this.isGrounded = false;
@@ -703,12 +717,23 @@ export class PhysicsCharacterController {
       this.pos.x += computed.x;
       this.pos.y += computed.y;
       this.pos.z += computed.z;
+      const minCenterY = groundY + this.heightMeters * 0.5;
+      if (this.pos.y < minCenterY) {
+        this.pos.y = minCenterY;
+        if (this.vel.y < 0) this.vel.y = 0;
+        this.rapierBody.setTranslation(this.pos, true);
+      }
       this.rapierBody.setNextKinematicTranslation(this.pos);
       this.rapierBody.setNextKinematicRotation(this.rot);
     } else {
       this.pos.x += dx;
       this.pos.y += dy;
       this.pos.z += dz;
+      const minCenterY = groundY + this.heightMeters * 0.5;
+      if (this.pos.y < minCenterY) {
+        this.pos.y = minCenterY;
+        if (this.vel.y < 0) this.vel.y = 0;
+      }
     }
   }
 
@@ -734,6 +759,16 @@ export class PhysicsCharacterController {
         const floatY = waterSurfaceY - this.heightMeters * 0.25;
         const buoyForce = (floatY - this.pos.y) * this.massKg * 12;
         this.rapierBody.addForce({ x: 0, y: buoyForce, z: 0 }, true);
+      }
+
+      const minRagdollY = groundY + this.radiusMeters;
+      if (this.pos.y < minRagdollY) {
+        this.pos.y = minRagdollY;
+        if (this.vel.y < 0) {
+          this.vel.y = -this.vel.y * 0.2;
+        }
+        this.rapierBody.setTranslation(this.pos, true);
+        this.rapierBody.setLinvel(this.vel, true);
       }
     } else {
       // Deterministic ragdoll ballistic integration

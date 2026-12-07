@@ -427,6 +427,10 @@ export class PhysicsSimulationCore {
     this.roadWetness = clamp(wetness, 0, 1);
   }
 
+  setHeightWaterSAB(sab: SharedArrayBuffer | null): void {
+    this.heightWater.setHeightWaterSAB(sab);
+  }
+
   applyImpulse(entityId: EntityId, impulse: Vec3, worldPoint?: Vec3): void {
     const vehHandle = this.entityToVehicle.get(entityId);
     if (vehHandle !== undefined) {
@@ -679,7 +683,7 @@ export class PhysicsSimulationCore {
 
     // 1. Step vehicles
     for (const vehicle of this.vehicles.values()) {
-      vehicle.step(dt, this.roadWetness, this.raycastSync, this.sabBuffers);
+      vehicle.step(dt, this.roadWetness, this.raycastSync, this.sabBuffers, this.heightWater);
     }
 
     // 2. Step characters

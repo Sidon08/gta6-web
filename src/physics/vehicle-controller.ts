@@ -22,7 +22,7 @@ import {
   rotateVec3ByInvQuat,
   rotateVec3ByQuat,
 } from './math-utils.js';
-import type { PhysicsSABBufferPair } from './sab-sync.js';
+import type { HeightWaterLookup, PhysicsSABBufferPair } from './sab-sync.js';
 import {
   COLLISION_MASK_CHARACTER,
   COLLISION_MASK_DYNAMIC,
@@ -353,7 +353,8 @@ export class RaycastVehicleController {
     dt: number,
     roadWetness: number,
     raycastFn: RaycastFn,
-    sabBuffers: PhysicsSABBufferPair
+    sabBuffers: PhysicsSABBufferPair,
+    heightWater?: HeightWaterLookup
   ): void {
     const wetness = clamp(roadWetness, 0, 1);
 
@@ -463,6 +464,21 @@ export class RaycastVehicleController {
         rearGrip,
         raycastFn
       );
+    }
+
+    if (heightWater !== undefined) {
+      const groundY = heightWater.getGroundHeight(this.pos.x, this.pos.z);
+      const minVehicleY = groundY + this.spec.halfExtents.y + 0.12;
+      if (this.pos.y < minVehicleY) {
+        this.pos.y = groundY + this.spec.halfExtents.y + 0.28;
+        if (this.linvel.y < 0) {
+          this.linvel.y = 0;
+        }
+        if (this.rapierBody !== null) {
+          this.rapierBody.setTranslation(this.pos, true);
+          this.rapierBody.setLinvel(this.linvel, true);
+        }
+      }
     }
 
     this.syncWheelSAB(dt, forwardSpeedMs, sabBuffers);
