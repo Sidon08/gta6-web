@@ -1,0 +1,639 @@
+/**
+ * Procedural-First 3D Architectural & Environmental Prop Builders:
+ * Art Deco Hotels, Neon Signs, Wind-Animated Palms, Streetlamps, Traffic Lights,
+ * Downtown Skyscrapers, Causeway Bridge Spans, and Ocean Beach Lifeguard Towers.
+ */
+
+import * as THREE from 'three';
+import type { IProceduralAssetFactory } from '../core/contracts/index.js';
+import {
+  createSeededRng,
+  generateNeonSignTexture,
+  ProceduralMaterialPalette,
+} from './procedural-textures.js';
+import type { ProceduralMaterialKind } from './procedural-textures.js';
+
+export interface WindShaderUniforms {
+  uWindTime: { value: number };
+  uWindStrength: { value: number };
+}
+
+export const SHARED_WIND_UNIFORMS: WindShaderUniforms = {
+  uWindTime: { value: 0 },
+  uWindStrength: { value: 1.0 },
+};
+
+const ART_DECO_PASTELS: readonly ProceduralMaterialKind[] = [
+  'art_deco_pink',
+  'art_deco_turquoise',
+  'art_deco_cream',
+  'art_deco_coral',
+];
+
+const NEON_ACCENT_COLORS = [0xff2e97, 0x00f0ff, 0xffaa00, 0x7a5cff] as const;
+
+const HOTEL_NAMES = [
+  'OCEAN VIEW',
+  'CARLYLE DECO',
+  'STARLIGHT',
+  'COLONNADE',
+  'PALM ROYALE',
+  'SUNSET CLUB',
+  'VICE PALACE',
+  'CORAL SANDS',
+] as const;
+
+/** Applies lightweight vertex wind sway to palm canopy materials (WebGL2 & WebGPU Node-safe fallback). */
+export function attachWindSwayToMaterial(
+  material: THREE.MeshStandardMaterial,
+  uniforms: WindShaderUniforms = SHARED_WIND_UNIFORMS
+): THREE.MeshStandardMaterial {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = uniforms.uWindTime;
+    shader.uniforms.uWindStrength = uniforms.uWindStrength;
+    shader.vertexShader =
+      `uniform float uWindTime;\nuniform float uWindStrength;\n` + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `
+      #include <begin_vertex>
+      float swayHeight = max(0.0, position.y - 2.5);
+      float swayWave = sin(uWindTime * 1.9 + position.x * 0.35 + position.z * 0.35);
+      transformed.x += swayWave * swayHeight * 0.045 * uWindStrength;
+      transformed.z += cos(uWindTime * 1.5 + position.z * 0.4) * swayHeight * 0.03 * uWindStrength;
+      `
+    );
+  };
+  material.customProgramCacheKey = () => 'vice-palm-wind-v1';
+  return material;
+}
+
+export interface ArtDecoHotelOptions {
+  readonly width?: number;
+  readonly depth?: number;
+  readonly height?: number;
+  readonly seed?: number;
+  readonly label?: string;
+}
+
+/** Builds a detailed stepped Art Deco hotel with frieze trim, portico, and glowing neon sign. */
+export function createArtDecoHotelMesh(
+  palette: ProceduralMaterialPalette,
+  options: ArtDecoHotelOptions = {}
+): THREE.Group {
+  const seed = options.seed ?? 101;
+  const rng = createSeededRng(seed);
+  const width = options.width ?? 22 + rng() * 10;
+  const depth = options.depth ?? 18 + rng() * 8;
+  const height = options.height ?? 14 + rng() * 14;
+
+  const group = new THREE.Group();
+  group.name = `art_deco_hotel_${seed}`;
+
+  const pastelKind = ART_DECO_PASTELS[Math.floor(rng() * ART_DECO_PASTELS.length)] ?? 'art_deco_pink';
+  const neonHex = NEON_ACCENT_COLORS[Math.floor(rng() * NEON_ACCENT_COLORS.length)] ?? 0x00f0ff;
+  const wallMat = palette.getStandardMaterial(pastelKind, seed);
+  const trimMat = palette.getStandardMaterial('art_deco_cream', seed + 1);
+  const glassMat = palette.getStandardMaterial('downtown_glass', seed + 2);
+
+  // Main body
+  const mainGeo = new THREE.BoxGeometry(width, height, depth);
+  const mainMesh = new THREE.Mesh(mainGeo, wallMat);
+  mainMesh.position.y = height * 0.5;
+  mainMesh.castShadow = true;
+  mainMesh.receiveShadow = true;
+  group.add(mainMesh);
+
+  // Stepped Art Deco ziggurat crown
+  const crownH = 3.2;
+  const crownMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(width * 0.72, crownH, depth * 0.78),
+    wallMat
+  );
+  crownMesh.position.y = height + crownH * 0.5;
+  crownMesh.castShadow = true;
+  group.add(crownMesh);
+
+  // Vertical Art Deco spire fin on facade
+  const spireH = height + crownH + 3.4;
+  const spireMesh = new THREE.Mesh(new THREE.BoxGeometry(1.4, spireH, 1.8), trimMat);
+  spireMesh.position.set(width * 0.5 + 0.3, spireH * 0.5, 0);
+  group.add(spireMesh);
+
+  // Horizontal eyebrow canopies & window bands
+  const floors = Math.max(2, Math.floor(height / 4));
+  for (let f = 1; f <= floors; f++) {
+    const fy = f * (height / (floors + 0.3));
+    const ledge = new THREE.Mesh(
+      new THREE.BoxGeometry(width + 0.9, 0.32, depth + 0.9),
+      trimMat
+    );
+    ledge.position.y = fy;
+    group.add(ledge);
+
+    // Front glass ribbon window
+    const winRibbon = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 1.5, depth * 0.74),
+      glassMat
+    );
+    winRibbon.position.set(width * 0.5 + 0.04, fy - 1.35, 0);
+    group.add(winRibbon);
+  }
+
+  // Entrance portico canopy facing +X (toward Ocean Drive)
+  const canopy = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.42, 7.6), trimMat);
+  canopy.position.set(width * 0.5 + 1.6, 3.6, 0);
+  group.add(canopy);
+
+  // Neon tube border along roof & spire
+  const neonMat = new THREE.MeshStandardMaterial({
+    color: neonHex,
+    emissive: neonHex,
+    emissiveIntensity: 2.2,
+    roughness: 0.2,
+    metalness: 0.1,
+  });
+  const neonTube = new THREE.Mesh(new THREE.BoxGeometry(0.24, spireH * 0.88, 0.24), neonMat);
+  neonTube.position.set(width * 0.5 + 1.18, spireH * 0.52, 0);
+  group.add(neonTube);
+
+  const roofNeon = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, depth * 0.96), neonMat);
+  roofNeon.position.set(width * 0.5 + 0.45, height + 0.15, 0);
+  group.add(roofNeon);
+
+  // Front neon signboard
+  const title = options.label ?? HOTEL_NAMES[seed % HOTEL_NAMES.length] ?? 'OCEAN VIEW';
+  const sign = createNeonSignMesh({
+    title,
+    subtitle: 'SOUTH BEACH',
+    primaryHex: `#${neonHex.toString(16).padStart(6, '0')}`,
+    secondaryHex: '#00f0ff',
+    width: 6.2,
+    height: 2.1,
+  });
+  sign.position.set(width * 0.5 + 1.2, 4.9, 0);
+  sign.rotation.y = Math.PI * 0.5;
+  group.add(sign);
+
+  return group;
+}
+
+export interface NeonSignMeshOptions {
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly primaryHex: string;
+  readonly secondaryHex: string;
+  readonly width?: number;
+  readonly height?: number;
+}
+
+export function createNeonSignMesh(options: NeonSignMeshOptions): THREE.Group {
+  const w = options.width ?? 5.4;
+  const h = options.height ?? 1.8;
+  const group = new THREE.Group();
+  group.name = `neon_sign_${options.title}`;
+
+  const tex = generateNeonSignTexture({
+    title: options.title,
+    ...(options.subtitle !== undefined ? { subtitle: options.subtitle } : {}),
+    primaryHex: options.primaryHex,
+    secondaryHex: options.secondaryHex,
+  });
+
+  const backing = new THREE.Mesh(
+    new THREE.BoxGeometry(w + 0.28, h + 0.28, 0.22),
+    new THREE.MeshStandardMaterial({ color: 0x161224, roughness: 0.4, metalness: 0.7 })
+  );
+  group.add(backing);
+
+  const faceMat = new THREE.MeshStandardMaterial({
+    map: tex,
+    emissiveMap: tex,
+    emissive: new THREE.Color(0xffffff),
+    emissiveIntensity: 2.4,
+    roughness: 0.25,
+    metalness: 0.1,
+  });
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(w, h), faceMat);
+  face.position.z = 0.12;
+  group.add(face);
+
+  return group;
+}
+
+/** Shared geometry bundle for GPU-instanced or pooled wind-animated palm trees. */
+export interface PalmGeometryBundle {
+  readonly trunkGeometry: THREE.BufferGeometry;
+  readonly canopyGeometry: THREE.BufferGeometry;
+  readonly trunkMaterial: THREE.MeshStandardMaterial;
+  readonly canopyMaterial: THREE.MeshStandardMaterial;
+}
+
+function mergeSimpleBufferGeometries(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalIndices = 0;
+  for (const g of geos) {
+    const pos = g.getAttribute('position');
+    totalVerts += pos.count;
+    totalIndices += g.index ? g.index.count : pos.count;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const indices = new Uint32Array(totalIndices);
+
+  let vOffset = 0;
+  let iOffset = 0;
+
+  for (const g of geos) {
+    const pos = g.getAttribute('position');
+    const norm = g.getAttribute('normal');
+    const uv = g.getAttribute('uv');
+
+    for (let i = 0; i < pos.count; i++) {
+      const vo3 = (vOffset + i) * 3;
+      const vo2 = (vOffset + i) * 2;
+      positions[vo3] = pos.getX(i);
+      positions[vo3 + 1] = pos.getY(i);
+      positions[vo3 + 2] = pos.getZ(i);
+      if (norm) {
+        normals[vo3] = norm.getX(i);
+        normals[vo3 + 1] = norm.getY(i);
+        normals[vo3 + 2] = norm.getZ(i);
+      }
+      if (uv) {
+        uvs[vo2] = uv.getX(i);
+        uvs[vo2 + 1] = uv.getY(i);
+      }
+    }
+
+    if (g.index) {
+      for (let i = 0; i < g.index.count; i++) {
+        indices[iOffset + i] = g.index.getX(i) + vOffset;
+      }
+      iOffset += g.index.count;
+    } else {
+      for (let i = 0; i < pos.count; i++) {
+        indices[iOffset + i] = vOffset + i;
+      }
+      iOffset += pos.count;
+    }
+
+    vOffset += pos.count;
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+export function createPalmSharedGeometries(palette: ProceduralMaterialPalette): PalmGeometryBundle {
+  // Curved segmented trunk (height ~8.5m)
+  const segments = 6;
+  const trunkParts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < segments; i++) {
+    const t0 = i / segments;
+    const t1 = (i + 1) / segments;
+    const rBottom = 0.28 - t0 * 0.1;
+    const rTop = 0.28 - t1 * 0.1;
+    const segH = 1.45;
+    const cyl = new THREE.CylinderGeometry(rTop, rBottom, segH, 7);
+    const leanX = Math.pow(t0, 1.5) * 0.9;
+    cyl.rotateZ(-0.08 * t0);
+    cyl.translate(leanX, i * 1.38 + segH * 0.5, 0);
+    trunkParts.push(cyl);
+  }
+  const trunkGeometry = mergeSimpleBufferGeometries(trunkParts);
+  for (const p of trunkParts) p.dispose();
+
+  // Arching crown of 7 palm fronds
+  const frondParts: THREE.BufferGeometry[] = [];
+  const crownCount = 7;
+  for (let i = 0; i < crownCount; i++) {
+    const angle = (i / crownCount) * Math.PI * 2;
+    const frond = new THREE.ConeGeometry(0.65, 3.6, 4, 2);
+    frond.scale(1.0, 1.0, 0.16);
+    frond.translate(0, 1.6, 0);
+    frond.rotateX(1.18);
+    frond.rotateY(angle);
+    frond.translate(0.95, 8.3, 0);
+    frondParts.push(frond);
+  }
+  const canopyGeometry = mergeSimpleBufferGeometries(frondParts);
+  for (const p of frondParts) p.dispose();
+
+  const trunkMaterial = palette.getStandardMaterial('palm_bark', 77);
+  const canopyMaterial = attachWindSwayToMaterial(
+    palette.getStandardMaterial('palm_frond', 78).clone()
+  );
+  canopyMaterial.side = THREE.DoubleSide;
+
+  return { trunkGeometry, canopyGeometry, trunkMaterial, canopyMaterial };
+}
+
+export function createWindPalmMesh(
+  palette: ProceduralMaterialPalette,
+  bundle?: PalmGeometryBundle
+): THREE.Group {
+  const b = bundle ?? createPalmSharedGeometries(palette);
+  const group = new THREE.Group();
+  group.name = 'vice_palm_tree';
+
+  const trunk = new THREE.Mesh(b.trunkGeometry, b.trunkMaterial);
+  trunk.castShadow = true;
+  group.add(trunk);
+
+  const canopy = new THREE.Mesh(b.canopyGeometry, b.canopyMaterial);
+  canopy.castShadow = true;
+  group.add(canopy);
+
+  return group;
+}
+
+export interface StreetlampGeometryBundle {
+  readonly poleGeometry: THREE.BufferGeometry;
+  readonly bulbGeometry: THREE.BufferGeometry;
+  readonly poleMaterial: THREE.MeshStandardMaterial;
+  readonly bulbMaterial: THREE.MeshStandardMaterial;
+}
+
+export function createStreetlampSharedGeometries(): StreetlampGeometryBundle {
+  const poleParts: THREE.BufferGeometry[] = [];
+  const base = new THREE.CylinderGeometry(0.18, 0.28, 1.0, 8);
+  base.translate(0, 0.5, 0);
+  poleParts.push(base);
+
+  const mast = new THREE.CylinderGeometry(0.08, 0.12, 6.2, 8);
+  mast.translate(0, 4.1, 0);
+  poleParts.push(mast);
+
+  const crossArm = new THREE.BoxGeometry(2.0, 0.1, 0.1);
+  crossArm.translate(0, 7.1, 0);
+  poleParts.push(crossArm);
+
+  const poleGeometry = mergeSimpleBufferGeometries(poleParts);
+  for (const p of poleParts) p.dispose();
+
+  const bulbL = new THREE.SphereGeometry(0.24, 8, 6);
+  bulbL.translate(-0.95, 7.32, 0);
+  const bulbR = new THREE.SphereGeometry(0.24, 8, 6);
+  bulbR.translate(0.95, 7.32, 0);
+  const bulbGeometry = mergeSimpleBufferGeometries([bulbL, bulbR]);
+  bulbL.dispose();
+  bulbR.dispose();
+
+  const poleMaterial = new THREE.MeshStandardMaterial({
+    color: 0x26343c,
+    roughness: 0.35,
+    metalness: 0.85,
+  });
+  const bulbMaterial = new THREE.MeshStandardMaterial({
+    color: 0xfff0cc,
+    emissive: 0xffd28a,
+    emissiveIntensity: 2.2,
+    roughness: 0.15,
+  });
+
+  return { poleGeometry, bulbGeometry, poleMaterial, bulbMaterial };
+}
+
+export function createStreetlampMesh(bundle?: StreetlampGeometryBundle): THREE.Group {
+  const b = bundle ?? createStreetlampSharedGeometries();
+  const group = new THREE.Group();
+  group.name = 'vice_streetlamp';
+  group.add(new THREE.Mesh(b.poleGeometry, b.poleMaterial));
+  group.add(new THREE.Mesh(b.bulbGeometry, b.bulbMaterial));
+  return group;
+}
+
+/** Builds a Vice City cantilever traffic light with Red / Yellow / Green emissive lenses. */
+export function createTrafficLightMesh(activePhase: 'green' | 'yellow' | 'red' = 'green'): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'vice_traffic_light';
+
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0x2f353b,
+    roughness: 0.4,
+    metalness: 0.8,
+  });
+
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 6.2, 8), steelMat);
+  post.position.y = 3.1;
+  group.add(post);
+
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.16, 0.16), steelMat);
+  arm.position.set(2.5, 5.9, 0);
+  group.add(arm);
+
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.45, 0.45), steelMat);
+  housing.position.set(4.2, 5.4, 0);
+  group.add(housing);
+
+  const makeLens = (color: number, active: boolean, yOffset: number): THREE.Mesh => {
+    const mat = new THREE.MeshStandardMaterial({
+      color,
+      emissive: color,
+      emissiveIntensity: active ? 2.8 : 0.15,
+      roughness: 0.2,
+    });
+    const lens = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), mat);
+    lens.position.set(4.2, 5.4 + yOffset, 0.23);
+    return lens;
+  };
+
+  group.add(makeLens(0xff2233, activePhase === 'red', 0.42));
+  group.add(makeLens(0xffbb00, activePhase === 'yellow', 0.0));
+  group.add(makeLens(0x11ff66, activePhase === 'green', -0.42));
+
+  return group;
+}
+
+/** Builds a stepped glass & steel Downtown skyscraper. */
+export function createDowntownSkyscraperMesh(
+  palette: ProceduralMaterialPalette,
+  seed = 202
+): THREE.Group {
+  const rng = createSeededRng(seed);
+  const w = 24 + rng() * 14;
+  const d = 24 + rng() * 14;
+  const h = 42 + rng() * 58;
+
+  const group = new THREE.Group();
+  group.name = `downtown_skyscraper_${seed}`;
+
+  const glassMat = palette.getStandardMaterial('downtown_glass', seed);
+  const concreteMat = palette.getStandardMaterial('bridge_concrete', seed + 1);
+
+  // Podium
+  const podiumH = 8;
+  const podium = new THREE.Mesh(new THREE.BoxGeometry(w + 4, podiumH, d + 4), concreteMat);
+  podium.position.y = podiumH * 0.5;
+  podium.castShadow = true;
+  podium.receiveShadow = true;
+  group.add(podium);
+
+  // Lower tower
+  const midH = h * 0.65;
+  const lower = new THREE.Mesh(new THREE.BoxGeometry(w, midH, d), glassMat);
+  lower.position.y = podiumH + midH * 0.5;
+  lower.castShadow = true;
+  group.add(lower);
+
+  // Upper setback tier
+  const topH = h * 0.35;
+  const upper = new THREE.Mesh(new THREE.BoxGeometry(w * 0.72, topH, d * 0.72), glassMat);
+  upper.position.y = podiumH + midH + topH * 0.5;
+  upper.castShadow = true;
+  group.add(upper);
+
+  // Rooftop beacon spire
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: 0xff2244,
+    emissive: 0xff2244,
+    emissiveIntensity: 2.5,
+  });
+  const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.35, 9, 6), concreteMat);
+  spire.position.y = podiumH + h + 4.5;
+  group.add(spire);
+
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 8), beaconMat);
+  beacon.position.y = podiumH + h + 9.2;
+  group.add(beacon);
+
+  return group;
+}
+
+/** Builds a Causeway cable-stayed bridge segment with concrete piers and deck. */
+export function createCausewayBridgeMesh(
+  palette: ProceduralMaterialPalette,
+  spanLength = 96
+): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'causeway_bridge_span';
+
+  const concreteMat = palette.getStandardMaterial('bridge_concrete', 303);
+  const roadMat = palette.getStandardMaterial('wet_asphalt', 304);
+
+  // Road deck
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(spanLength, 1.2, 36), roadMat);
+  deck.receiveShadow = true;
+  group.add(deck);
+
+  // Side barriers
+  const railGeo = new THREE.BoxGeometry(spanLength, 1.1, 0.6);
+  const northRail = new THREE.Mesh(railGeo, concreteMat);
+  northRail.position.set(0, 1.0, -17.7);
+  group.add(northRail);
+
+  const southRail = new THREE.Mesh(railGeo, concreteMat);
+  southRail.position.set(0, 1.0, 17.7);
+  group.add(southRail);
+
+  // Twin support piers extending down into Biscayne Bay
+  for (const px of [-spanLength * 0.32, spanLength * 0.32]) {
+    for (const pz of [-12, 12]) {
+      const pier = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.8, 16, 10), concreteMat);
+      pier.position.set(px, -8.5, pz);
+      group.add(pier);
+    }
+  }
+
+  // Cable-stayed A-frame pylon at center
+  const pylonL = new THREE.Mesh(new THREE.BoxGeometry(1.8, 22, 1.8), concreteMat);
+  pylonL.position.set(0, 11, -17.5);
+  group.add(pylonL);
+
+  const pylonR = new THREE.Mesh(new THREE.BoxGeometry(1.8, 22, 1.8), concreteMat);
+  pylonR.position.set(0, 11, 17.5);
+  group.add(pylonR);
+
+  const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.6, 36.8), concreteMat);
+  crossBeam.position.set(0, 21.5, 0);
+  group.add(crossBeam);
+
+  // Neon cyan architectural strip along bridge edge
+  const neonStrip = new THREE.Mesh(
+    new THREE.BoxGeometry(spanLength, 0.25, 0.25),
+    new THREE.MeshStandardMaterial({
+      color: 0x00f0ff,
+      emissive: 0x00f0ff,
+      emissiveIntensity: 1.8,
+    })
+  );
+  neonStrip.position.set(0, 0.1, 18.1);
+  group.add(neonStrip);
+
+  return group;
+}
+
+/** Builds an Ocean Beach pastel lifeguard tower on wooden stilts. */
+export function createLifeguardTowerMesh(palette: ProceduralMaterialPalette, seed = 404): THREE.Group {
+  const group = new THREE.Group();
+  group.name = `lifeguard_tower_${seed}`;
+
+  const pastel = palette.getStandardMaterial(
+    seed % 2 === 0 ? 'art_deco_turquoise' : 'art_deco_pink',
+    seed
+  );
+  const wood = palette.getStandardMaterial('palm_bark', seed + 1);
+
+  for (const sx of [-1.4, 1.4]) {
+    for (const sz of [-1.4, 1.4]) {
+      const stilt = new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.4, 0.24), wood);
+      stilt.position.set(sx, 1.7, sz);
+      group.add(stilt);
+    }
+  }
+
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.25, 3.8), wood);
+  deck.position.y = 3.4;
+  group.add(deck);
+
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.4, 2.6), pastel);
+  cabin.position.y = 4.7;
+  group.add(cabin);
+
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(2.5, 1.2, 4), pastel);
+  roof.rotation.y = Math.PI * 0.25;
+  roof.position.y = 6.5;
+  group.add(roof);
+
+  return group;
+}
+
+/** IProceduralAssetFactory implementations for AssetRegistry integration. */
+export class ProceduralBuildingFactory implements IProceduralAssetFactory<THREE.Group> {
+  readonly factoryId: string;
+  private readonly kind: 'art_deco_hotel' | 'downtown_skyscraper' | 'palm' | 'streetlamp' | 'lifeguard';
+  private readonly palette: ProceduralMaterialPalette;
+
+  constructor(
+    factoryId: string,
+    kind: 'art_deco_hotel' | 'downtown_skyscraper' | 'palm' | 'streetlamp' | 'lifeguard',
+    palette: ProceduralMaterialPalette
+  ) {
+    this.factoryId = factoryId;
+    this.kind = kind;
+    this.palette = palette;
+  }
+
+  createProcedural(seed: number): THREE.Group {
+    switch (this.kind) {
+      case 'art_deco_hotel':
+        return createArtDecoHotelMesh(this.palette, { seed });
+      case 'downtown_skyscraper':
+        return createDowntownSkyscraperMesh(this.palette, seed);
+      case 'palm':
+        return createWindPalmMesh(this.palette);
+      case 'streetlamp':
+        return createStreetlampMesh();
+      case 'lifeguard':
+        return createLifeguardTowerMesh(this.palette, seed);
+    }
+  }
+}

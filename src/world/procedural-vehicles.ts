@@ -1,0 +1,441 @@
+/**
+ * Procedural-First 3D Mesh Factories for Vehicles (Sports, Muscle, Police, Helicopter),
+ * Weapons (all 8 WeaponId variants), and Articulated Characters (Lucia, Jason, Pedestrians, Police).
+ */
+
+import * as THREE from 'three';
+import type {
+  IProceduralAssetFactory,
+  ProtagonistId,
+  VehicleClass,
+  WeaponId,
+} from '../core/contracts/index.js';
+import { createSeededRng } from './procedural-textures.js';
+
+export type CharacterArchetype = ProtagonistId | 'pedestrian' | 'police_officer';
+
+const VEHICLE_BODY_COLORS: Record<VehicleClass, number> = {
+  supercar: 0xff1e78,
+  muscle: 0xff7700,
+  sports_classic: 0x00d9e8,
+  sedan: 0xd8dfe6,
+  suv: 0x2a323b,
+  police_cruiser: 0x11161f,
+  police_interceptor: 0x0e1420,
+  helicopter: 0x1a2639,
+};
+
+/** Builds a detailed procedural Three.js vehicle mesh with cabin glass, wheels, headlights/taillights, and police lightbar. */
+export function createProceduralVehicleMesh(
+  vehicleClass: VehicleClass,
+  seed = 1
+): THREE.Group {
+  const rng = createSeededRng(seed);
+  const group = new THREE.Group();
+  group.name = `vehicle_${vehicleClass}_${seed}`;
+
+  if (vehicleClass === 'helicopter') {
+    return buildHelicopterMesh(group);
+  }
+
+  const isPolice = vehicleClass === 'police_cruiser' || vehicleClass === 'police_interceptor';
+  const isSuv = vehicleClass === 'suv';
+  const isMuscle = vehicleClass === 'muscle';
+  const isSupercar = vehicleClass === 'supercar' || vehicleClass === 'sports_classic';
+
+  const bodyLen = isSuv ? 4.8 : isMuscle ? 4.65 : 4.45;
+  const bodyWidth = isSupercar ? 2.02 : 1.92;
+  const bodyHeight = isSuv ? 0.88 : isSupercar ? 0.58 : 0.7;
+
+  const paintPalette = [0xff1e78, 0x00e5ff, 0xffaa00, 0x8a2be2, 0xf2f4f8, 0x20d68c];
+  const color = isPolice
+    ? VEHICLE_BODY_COLORS[vehicleClass]
+    : (paintPalette[Math.floor(rng() * paintPalette.length)] ?? VEHICLE_BODY_COLORS[vehicleClass]);
+
+  const paintMat = new THREE.MeshStandardMaterial({
+    color,
+    roughness: 0.16,
+    metalness: 0.85,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: 0x181a1e,
+    roughness: 0.65,
+    metalness: 0.3,
+  });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0x152536,
+    roughness: 0.08,
+    metalness: 0.9,
+    transparent: true,
+    opacity: 0.78,
+  });
+
+  // Lower chassis
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(bodyWidth, bodyHeight, bodyLen), paintMat);
+  chassis.position.y = 0.65;
+  chassis.castShadow = true;
+  chassis.receiveShadow = true;
+  group.add(chassis);
+
+  // Police white doors contrast panel
+  if (isPolice) {
+    const doorPanel = new THREE.Mesh(
+      new THREE.BoxGeometry(bodyWidth + 0.04, bodyHeight * 0.88, bodyLen * 0.44),
+      new THREE.MeshStandardMaterial({ color: 0xf4f6f9, roughness: 0.25, metalness: 0.4 })
+    );
+    doorPanel.position.set(0, 0.65, 0.05);
+    group.add(doorPanel);
+  }
+
+  // Cabin greenhouse
+  const cabinLen = isSuv ? bodyLen * 0.58 : bodyLen * 0.44;
+  const cabinHeight = isSuv ? 0.65 : 0.48;
+  const cabin = new THREE.Mesh(
+    new THREE.BoxGeometry(bodyWidth * 0.84, cabinHeight, cabinLen),
+    glassMat
+  );
+  cabin.position.set(0, 0.65 + bodyHeight * 0.5 + cabinHeight * 0.45, -0.15);
+  cabin.castShadow = true;
+  group.add(cabin);
+
+  // Roof cap
+  const roof = new THREE.Mesh(
+    new THREE.BoxGeometry(bodyWidth * 0.8, 0.08, cabinLen * 0.82),
+    paintMat
+  );
+  roof.position.set(0, 0.65 + bodyHeight * 0.5 + cabinHeight * 0.9, -0.15);
+  group.add(roof);
+
+  // Muscle blower / Supercar rear wing
+  if (isMuscle) {
+    const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.65), trimMat);
+    scoop.position.set(0, 0.65 + bodyHeight * 0.5 + 0.1, bodyLen * 0.28);
+    group.add(scoop);
+  } else if (isSupercar) {
+    const spoiler = new THREE.Mesh(new THREE.BoxGeometry(bodyWidth * 0.9, 0.08, 0.34), trimMat);
+    spoiler.position.set(0, 0.65 + bodyHeight * 0.5 + 0.26, -bodyLen * 0.44);
+    group.add(spoiler);
+  }
+
+  // Front & rear bumpers
+  const bumperGeo = new THREE.BoxGeometry(bodyWidth + 0.06, 0.22, 0.22);
+  const frontBumper = new THREE.Mesh(bumperGeo, trimMat);
+  frontBumper.position.set(0, 0.42, bodyLen * 0.5);
+  group.add(frontBumper);
+
+  const rearBumper = new THREE.Mesh(bumperGeo, trimMat);
+  rearBumper.position.set(0, 0.42, -bodyLen * 0.5);
+  group.add(rearBumper);
+
+  // Headlights (+Z forward) & Taillights (-Z rear)
+  const headlightMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0xe8f6ff,
+    emissiveIntensity: 2.2,
+  });
+  const taillightMat = new THREE.MeshStandardMaterial({
+    color: 0xff1122,
+    emissive: 0xff1122,
+    emissiveIntensity: 2.0,
+  });
+
+  for (const sx of [-bodyWidth * 0.34, bodyWidth * 0.34]) {
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.08), headlightMat);
+    hl.position.set(sx, 0.68, bodyLen * 0.5 + 0.02);
+    group.add(hl);
+
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.14, 0.08), taillightMat);
+    tl.position.set(sx, 0.68, -bodyLen * 0.5 - 0.02);
+    group.add(tl);
+  }
+
+  // Police roof lightbar (Red / Blue)
+  if (isPolice) {
+    const barY = 0.65 + bodyHeight * 0.5 + cabinHeight + 0.06;
+    const redPod = new THREE.Mesh(
+      new THREE.BoxGeometry(0.55, 0.14, 0.24),
+      new THREE.MeshStandardMaterial({ color: 0xff1133, emissive: 0xff1133, emissiveIntensity: 2.6 })
+    );
+    redPod.position.set(-0.32, barY, -0.1);
+    group.add(redPod);
+
+    const bluePod = new THREE.Mesh(
+      new THREE.BoxGeometry(0.55, 0.14, 0.24),
+      new THREE.MeshStandardMaterial({ color: 0x0088ff, emissive: 0x0088ff, emissiveIntensity: 2.6 })
+    );
+    bluePod.position.set(0.32, barY, -0.1);
+    group.add(bluePod);
+  }
+
+  // 4 Wheels
+  const wheelRadius = isSuv ? 0.42 : 0.36;
+  const wheelGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.28, 12);
+  wheelGeo.rotateZ(Math.PI * 0.5);
+  const rimGeo = new THREE.CylinderGeometry(wheelRadius * 0.56, wheelRadius * 0.56, 0.3, 8);
+  rimGeo.rotateZ(Math.PI * 0.5);
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0xd0d8e0, roughness: 0.2, metalness: 0.9 });
+
+  const wheelOffsets: readonly [number, number][] = [
+    [-bodyWidth * 0.48, bodyLen * 0.32],
+    [bodyWidth * 0.48, bodyLen * 0.32],
+    [-bodyWidth * 0.48, -bodyLen * 0.32],
+    [bodyWidth * 0.48, -bodyLen * 0.32],
+  ];
+  for (const [wx, wz] of wheelOffsets) {
+    const tire = new THREE.Mesh(wheelGeo, trimMat);
+    tire.position.set(wx, wheelRadius, wz);
+    tire.castShadow = true;
+    group.add(tire);
+
+    const rim = new THREE.Mesh(rimGeo, rimMat);
+    rim.position.set(wx, wheelRadius, wz);
+    group.add(rim);
+  }
+
+  return group;
+}
+
+function buildHelicopterMesh(group: THREE.Group): THREE.Group {
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: VEHICLE_BODY_COLORS.helicopter,
+    roughness: 0.3,
+    metalness: 0.7,
+  });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0x1a3852,
+    roughness: 0.1,
+    metalness: 0.9,
+    transparent: true,
+    opacity: 0.75,
+  });
+
+  const fuselage = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.8, 5.2), bodyMat);
+  fuselage.position.y = 1.6;
+  group.add(fuselage);
+
+  const cockpit = new THREE.Mesh(new THREE.SphereGeometry(1.15, 10, 8), glassMat);
+  cockpit.position.set(0, 1.5, 2.2);
+  group.add(cockpit);
+
+  const tailBoom = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.55, 5.2), bodyMat);
+  tailBoom.position.set(0, 1.8, -4.8);
+  group.add(tailBoom);
+
+  const rotorMat = new THREE.MeshStandardMaterial({ color: 0x101216, roughness: 0.5 });
+  const bladeA = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.06, 0.35), rotorMat);
+  bladeA.position.set(0, 2.9, 0);
+  bladeA.name = 'main_rotor';
+  group.add(bladeA);
+
+  const bladeB = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.06, 10.5), rotorMat);
+  bladeB.position.set(0, 2.9, 0);
+  group.add(bladeB);
+
+  const spotlight = new THREE.Mesh(
+    new THREE.SphereGeometry(0.24, 8, 8),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xeef8ff, emissiveIntensity: 3.0 })
+  );
+  spotlight.position.set(0, 0.7, 2.5);
+  group.add(spotlight);
+
+  return group;
+}
+
+/** Builds a procedural 3D weapon mesh for any of the 8 WeaponId slots. */
+export function createProceduralWeaponMesh(weaponId: WeaponId): THREE.Group {
+  const group = new THREE.Group();
+  group.name = `weapon_${weaponId}`;
+
+  if (weaponId === 'unarmed') {
+    return group;
+  }
+
+  const gunmetal = new THREE.MeshStandardMaterial({ color: 0x262a30, roughness: 0.35, metalness: 0.85 });
+  const polymer = new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.75, metalness: 0.15 });
+
+  switch (weaponId) {
+    case 'pistol_vice9': {
+      const slide = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, 0.22), gunmetal);
+      slide.position.set(0, 0.06, 0.04);
+      group.add(slide);
+      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.11, 0.05), polymer);
+      grip.position.set(0, 0, -0.04);
+      grip.rotation.x = 0.2;
+      group.add(grip);
+      break;
+    }
+    case 'smg_mp5': {
+      const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.08, 0.38), gunmetal);
+      receiver.position.set(0, 0.06, 0.05);
+      group.add(receiver);
+      const mag = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.16, 0.045), polymer);
+      mag.position.set(0, -0.04, 0.08);
+      mag.rotation.x = -0.15;
+      group.add(mag);
+      break;
+    }
+    case 'shotgun_pump': {
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.65, 8), gunmetal);
+      barrel.rotation.x = Math.PI * 0.5;
+      barrel.position.set(0, 0.07, 0.2);
+      group.add(barrel);
+      const stock = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.08, 0.34), polymer);
+      stock.position.set(0, 0.04, -0.14);
+      group.add(stock);
+      break;
+    }
+    case 'rifle_carbine':
+    case 'sniper_bolt': {
+      const len = weaponId === 'sniper_bolt' ? 0.92 : 0.62;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.08, len), gunmetal);
+      body.position.set(0, 0.06, 0.14);
+      group.add(body);
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, len * 0.6, 8), gunmetal);
+      barrel.rotation.x = Math.PI * 0.5;
+      barrel.position.set(0, 0.07, 0.14 + len * 0.6);
+      group.add(barrel);
+      if (weaponId === 'sniper_bolt') {
+        const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.24, 8), polymer);
+        scope.rotation.x = Math.PI * 0.5;
+        scope.position.set(0, 0.13, 0.1);
+        group.add(scope);
+      }
+      break;
+    }
+    case 'bat_neon': {
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.02, 0.85, 8), polymer);
+      shaft.position.y = 0.42;
+      group.add(shaft);
+      const neonTip = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.036, 0.034, 0.42, 8),
+        new THREE.MeshStandardMaterial({ color: 0xff2e97, emissive: 0xff2e97, emissiveIntensity: 2.5 })
+      );
+      neonTip.position.y = 0.64;
+      group.add(neonTip);
+      break;
+    }
+    case 'grenade_frag': {
+      const body = new THREE.Mesh(
+        new THREE.SphereGeometry(0.065, 10, 8),
+        new THREE.MeshStandardMaterial({ color: 0x3b4d36, roughness: 0.6, metalness: 0.3 })
+      );
+      group.add(body);
+      break;
+    }
+  }
+
+  return group;
+}
+
+/** Builds an articulated procedural Vice City character mesh (Lucia, Jason, Pedestrians, Police). */
+export function createProceduralCharacterMesh(
+  archetype: CharacterArchetype,
+  seed = 1
+): THREE.Group {
+  const rng = createSeededRng(seed);
+  const group = new THREE.Group();
+  group.name = `character_${archetype}_${seed}`;
+
+  const shirtColors = [0xff4f9a, 0x00d9e8, 0xffffff, 0xffb347, 0x7b68ee];
+  const shirtHex =
+    archetype === 'lucia'
+      ? 0xff2e97
+      : archetype === 'jason'
+        ? 0x26b7c8
+        : archetype === 'police_officer'
+          ? 0x1b2b44
+          : (shirtColors[Math.floor(rng() * shirtColors.length)] ?? 0xffffff);
+
+  const pantsHex = archetype === 'police_officer' ? 0x111926 : 0x2a3240;
+  const skinHex = archetype === 'lucia' ? 0xd99b78 : archetype === 'jason' ? 0xe5b293 : 0xd69a76;
+
+  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtHex, roughness: 0.72 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsHex, roughness: 0.8 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.65 });
+  const hairMat = new THREE.MeshStandardMaterial({
+    color: archetype === 'lucia' ? 0x231614 : 0x3b2a1e,
+    roughness: 0.8,
+  });
+
+  // Legs
+  for (const lx of [-0.11, 0.11]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.82, 0.18), pantsMat);
+    leg.position.set(lx, 0.41, 0);
+    leg.castShadow = true;
+    group.add(leg);
+  }
+
+  // Torso
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.24), shirtMat);
+  torso.position.set(0, 1.1, 0);
+  torso.castShadow = true;
+  group.add(torso);
+
+  // Arms
+  for (const ax of [-0.28, 0.28]) {
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.52, 0.14), skinMat);
+    arm.position.set(ax, 1.08, 0);
+    arm.castShadow = true;
+    group.add(arm);
+  }
+
+  // Head & hair/cap
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), skinMat);
+  head.position.set(0, 1.54, 0);
+  head.castShadow = true;
+  group.add(head);
+
+  if (archetype === 'police_officer') {
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.16, 0.1, 10), shirtMat);
+    cap.position.set(0, 1.65, 0);
+    group.add(cap);
+  } else {
+    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), hairMat);
+    hair.position.set(0, 1.58, -0.02);
+    group.add(hair);
+  }
+
+  return group;
+}
+
+export class ProceduralVehicleFactory implements IProceduralAssetFactory<THREE.Group> {
+  readonly factoryId: string;
+  private readonly vehicleClass: VehicleClass;
+
+  constructor(factoryId: string, vehicleClass: VehicleClass) {
+    this.factoryId = factoryId;
+    this.vehicleClass = vehicleClass;
+  }
+
+  createProcedural(seed: number): THREE.Group {
+    return createProceduralVehicleMesh(this.vehicleClass, seed);
+  }
+}
+
+export class ProceduralWeaponFactory implements IProceduralAssetFactory<THREE.Group> {
+  readonly factoryId: string;
+  private readonly weaponId: WeaponId;
+
+  constructor(factoryId: string, weaponId: WeaponId) {
+    this.factoryId = factoryId;
+    this.weaponId = weaponId;
+  }
+
+  createProcedural(_seed: number): THREE.Group {
+    return createProceduralWeaponMesh(this.weaponId);
+  }
+}
+
+export class ProceduralCharacterFactory implements IProceduralAssetFactory<THREE.Group> {
+  readonly factoryId: string;
+  private readonly archetype: CharacterArchetype;
+
+  constructor(factoryId: string, archetype: CharacterArchetype) {
+    this.factoryId = factoryId;
+    this.archetype = archetype;
+  }
+
+  createProcedural(seed: number): THREE.Group {
+    return createProceduralCharacterMesh(this.archetype, seed);
+  }
+}

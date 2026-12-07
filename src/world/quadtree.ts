@@ -1,0 +1,798 @@
+/**
+ * Depth-4 Quadtree Chunk Streaming (16x16 = 256 leaf chunks of 96m x 96m),
+ * Distance LOD Rings (LOD0 0-180m, LOD1 180-420m GPU InstancedMesh pooling,
+ * LOD2 420-900m HLOD merged blocks, > 900m pooled/evicted) staying strictly < 200 draw calls.
+ */
+
+import * as THREE from 'three';
+import { WORLD_BOUNDS } from '../core/contracts/index.js';
+import type {
+  AABB,
+  ChunkCoord,
+  ChunkDescriptor,
+  ChunkKey,
+  ChunkLOD,
+  ChunkState,
+  DistrictId,
+  EntityId,
+  IEventBus,
+  IPhysicsSystem,
+  Vec2,
+  Vec3,
+} from '../core/contracts/index.js';
+import {
+  buildChunkTerrainBuffers,
+  type ChunkGenerateResponsePayload,
+} from './chunk.worker.js';
+import {
+  createArtDecoHotelMesh,
+  createCausewayBridgeMesh,
+  createDowntownSkyscraperMesh,
+  createLifeguardTowerMesh,
+  createPalmSharedGeometries,
+  createStreetlampSharedGeometries,
+  createTrafficLightMesh,
+} from './procedural-buildings.js';
+import { createSeededRng, ProceduralMaterialPalette } from './procedural-textures.js';
+import {
+  computeCausewayDeckHeight,
+  computeDistrictAt,
+  LAND_ELEVATION_Y,
+  SIDEWALK_STEP_Y,
+  VICE_ROAD_LAYOUT,
+} from './terrain.js';
+
+export interface QuadtreeNode {
+  readonly id: string;
+  readonly depth: number;
+  readonly bounds: AABB;
+  readonly coord: ChunkCoord;
+  readonly children: QuadtreeNode[] | null;
+  readonly leafKey: ChunkKey | null;
+}
+
+interface PlacementTransform {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly rotY: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly scaleZ: number;
+}
+
+interface ChunkBlueprint {
+  readonly palms: PlacementTransform[];
+  readonly streetlamps: PlacementTransform[];
+  readonly decoBlocks: PlacementTransform[];
+  readonly downtownBlocks: PlacementTransform[];
+}
+
+interface ChunkRuntimeEntry {
+  descriptor: ChunkDescriptor;
+  blueprint: ChunkBlueprint;
+  terrainMesh: THREE.Mesh | null;
+  detailGroup: THREE.Group | null;
+  hlodMesh: THREE.Mesh | null;
+  hasCollider: boolean;
+}
+
+function makeChunkKey(gridX: number, gridZ: number): ChunkKey {
+  return `chunk_${gridX}_${gridZ}` as ChunkKey;
+}
+
+function distanceToAABB2D(px: number, pz: number, box: AABB): number {
+  const dx = px < box.min.x ? box.min.x - px : px > box.max.x ? px - box.max.x : 0;
+  const dz = pz < box.min.z ? box.min.z - pz : pz > box.max.z ? pz - box.max.z : 0;
+  return Math.hypot(dx, dz);
+}
+
+/** Checks if a spot collides with seamless interior footprints on Ocean Drive. */
+function overlapsSeamlessInterior(x: number, z: number): boolean {
+  // Ocean View Safehouse footprint
+  if (x >= 210 && x <= 250 && z >= 30 && z <= 66) return true;
+  // Club Malibu footprint
+  if (x >= 205 && x <= 250 && z >= -120 && z <= -72) return true;
+  return false;
+}
+
+function nearCrossStreet(z: number, clearance: number): boolean {
+  for (const cz of VICE_ROAD_LAYOUT.CROSS_STREETS_Z) {
+    if (Math.abs(z - cz) < clearance) return true;
+  }
+  return false;
+}
+
+/** Deterministic prop/building blueprint generator for a 96m x 96m leaf chunk. */
+function generateChunkBlueprint(coord: ChunkCoord, bounds: AABB, district: DistrictId): ChunkBlueprint {
+  const palms: PlacementTransform[] = [];
+  const streetlamps: PlacementTransform[] = [];
+  const decoBlocks: PlacementTransform[] = [];
+  const downtownBlocks: PlacementTransform[] = [];
+
+  const seed = coord.gridX * 73856093 ^ coord.gridZ * 19349663;
+  const rng = createSeededRng(seed);
+
+  const cx = (bounds.min.x + bounds.max.x) * 0.5;
+  const cz = (bounds.min.z + bounds.max.z) * 0.5;
+
+  if (district === 'vice_strip') {
+    // Palms & Art Deco streetlamps lining Ocean Drive (X ~ 246 / 278) & West Strip (X ~ 106 / 138)
+    for (let z = bounds.min.z + 12; z < bounds.max.z; z += 24) {
+      if (nearCrossStreet(z, 18)) continue;
+      if (bounds.min.x <= 282 && bounds.max.x >= 242) {
+        if (!overlapsSeamlessInterior(246, z)) {
+          palms.push({
+            x: 245.5,
+            y: LAND_ELEVATION_Y + SIDEWALK_STEP_Y,
+            z,
+            rotY: rng() * Math.PI * 2,
+            scaleX: 1,
+            scaleY: 0.9 + rng() * 0.3,
+            scaleZ: 1,
+          });
+        }
+        palms.push({
+          x: 278.5,
+          y: LAND_ELEVATION_Y + SIDEWALK_STEP_Y,
+          z: z + 8,
+          rotY: rng() * Math.PI * 2,
+          scaleX: 1,
+          scaleY: 0.9 + rng() * 0.3,
+          scaleZ: 1,
+        });
+        streetlamps.push({
+          x: 248.5,
+          y: LAND_ELEVATION_Y + SIDEWALK_STEP_Y,
+          z: z + 12,
+          rotY: 0,
+          scaleX: 1,
+          scaleY: 1,
+          scaleZ: 1,
+        });
+      }
+
+      if (bounds.min.x <= 140 && bounds.max.x >= 104) {
+        streetlamps.push({
+          x: 108,
+          y: LAND_ELEVATION_Y + SIDEWALK_STEP_Y,
+          z,
+          rotY: Math.PI * 0.5,
+          scaleX: 1,
+          scaleY: 1,
+          scaleZ: 1,
+        });
+      }
+    }
+
+    // Art Deco Hotels along Vice Strip blocks (X in [155, 240] and [72, 104])
+    if (bounds.min.x <= 240 && bounds.max.x >= 165) {
+      for (const bz of [bounds.min.z + 28, bounds.min.z + 68]) {
+        if (nearCrossStreet(bz, 24) || overlapsSeamlessInterior(222, bz)) continue;
+        decoBlocks.push({
+          x: 222,
+          y: LAND_ELEVATION_Y + SIDEWALK_STEP_Y * 0.5,
+          z: bz,
+          rotY: 0,
+          scaleX: 22,
+          scaleY: 16 + rng() * 14,
+          scaleZ: 24,
+        });
+      }
+    }
+    if (bounds.min.x <= 112 && bounds.max.x >= 68) {
+      for (const bz of [bounds.min.z + 32, bounds.min.z + 72]) {
+        if (nearCrossStreet(bz, 24)) continue;
+        decoBlocks.push({
+          x: 88,
+          y: LAND_ELEVATION_Y + SIDEWALK_STEP_Y * 0.5,
+          z: bz,
+          rotY: 0,
+          scaleX: 20,
+          scaleY: 14 + rng() * 10,
+          scaleZ: 22,
+        });
+      }
+    }
+  } else if (district === 'ocean_beach') {
+    // Beachfront palms along boardwalk edge X ~ 305-315
+    if (bounds.min.x <= 325 && bounds.max.x >= 295) {
+      for (let z = bounds.min.z + 18; z < bounds.max.z; z += 32) {
+        palms.push({
+          x: 306 + rng() * 4,
+          y: LAND_ELEVATION_Y * 0.7,
+          z,
+          rotY: rng() * Math.PI * 2,
+          scaleX: 1,
+          scaleY: 1.0 + rng() * 0.25,
+          scaleZ: 1,
+        });
+      }
+    }
+  } else if (district === 'downtown_island') {
+    // Skyscrapers & avenue streetlamps on Downtown blocks
+    const blockXs = [cx - 22, cx + 22];
+    const blockZs = [cz - 22, cz + 22];
+    for (const bx of blockXs) {
+      if (
+        Math.abs(bx - VICE_ROAD_LAYOUT.DOWNTOWN_AVE_A_X) < 22 ||
+        Math.abs(bx - VICE_ROAD_LAYOUT.DOWNTOWN_AVE_B_X) < 20 ||
+        Math.abs(bx - VICE_ROAD_LAYOUT.DOWNTOWN_AVE_C_X) < 20
+      ) {
+        continue;
+      }
+      for (const bz of blockZs) {
+        if (nearCrossStreet(bz, 22)) continue;
+        downtownBlocks.push({
+          x: bx,
+          y: LAND_ELEVATION_Y + SIDEWALK_STEP_Y * 0.5,
+          z: bz,
+          rotY: 0,
+          scaleX: 26,
+          scaleY: 38 + rng() * 54,
+          scaleZ: 26,
+        });
+      }
+    }
+    if (!nearCrossStreet(cz, 18)) {
+      streetlamps.push({
+        x: cx,
+        y: LAND_ELEVATION_Y + SIDEWALK_STEP_Y,
+        z: cz,
+        rotY: 0,
+        scaleX: 1,
+        scaleY: 1,
+        scaleZ: 1,
+      });
+    }
+  }
+
+  return { palms, streetlamps, decoBlocks, downtownBlocks };
+}
+
+export class QuadtreeChunkStreamer {
+  readonly rootGroup = new THREE.Group();
+  readonly rootNode: QuadtreeNode;
+
+  private readonly palette: ProceduralMaterialPalette;
+  private readonly eventBus: IEventBus | null;
+  private readonly physics: IPhysicsSystem | null;
+
+  private readonly chunks = new Map<ChunkKey, ChunkRuntimeEntry>();
+  private readonly terrainMeshPool: THREE.Mesh[] = [];
+  private readonly hlodMeshPool: THREE.Mesh[] = [];
+
+  // Shared GPU InstancedMesh pools for LOD0/LOD1 props (keeps total draw calls strictly < 200)
+  private readonly palmTrunkInstanced: THREE.InstancedMesh;
+  private readonly palmCanopyInstanced: THREE.InstancedMesh;
+  private readonly lampPoleInstanced: THREE.InstancedMesh;
+  private readonly lampBulbInstanced: THREE.InstancedMesh;
+  private readonly decoBuildingInstanced: THREE.InstancedMesh;
+  private readonly downtownTowerInstanced: THREE.InstancedMesh;
+
+  private readonly sharedTerrainMaterial: THREE.MeshStandardMaterial;
+  private readonly sharedHlodMaterial: THREE.MeshStandardMaterial;
+  private readonly dummyMatrix = new THREE.Object3D();
+
+  private activeCount = 0;
+  private instancedDirty = true;
+
+  constructor(
+    palette: ProceduralMaterialPalette,
+    eventBus: IEventBus | null = null,
+    physics: IPhysicsSystem | null = null
+  ) {
+    this.rootGroup.name = 'vice_quadtree_world';
+    this.palette = palette;
+    this.eventBus = eventBus;
+    this.physics = physics;
+
+    this.sharedTerrainMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.72,
+      metalness: 0.08,
+    });
+    this.sharedHlodMaterial = new THREE.MeshStandardMaterial({
+      color: 0xc2b8cf,
+      roughness: 0.7,
+      metalness: 0.25,
+    });
+
+    // Pre-allocate GPU InstancedMesh pools (6 draw calls total for hundreds of objects)
+    const palmBundle = createPalmSharedGeometries(palette);
+    this.palmTrunkInstanced = new THREE.InstancedMesh(
+      palmBundle.trunkGeometry,
+      palmBundle.trunkMaterial,
+      512
+    );
+    this.palmCanopyInstanced = new THREE.InstancedMesh(
+      palmBundle.canopyGeometry,
+      palmBundle.canopyMaterial,
+      512
+    );
+    this.palmTrunkInstanced.frustumCulled = false;
+    this.palmCanopyInstanced.frustumCulled = false;
+
+    const lampBundle = createStreetlampSharedGeometries();
+    this.lampPoleInstanced = new THREE.InstancedMesh(
+      lampBundle.poleGeometry,
+      lampBundle.poleMaterial,
+      512
+    );
+    this.lampBulbInstanced = new THREE.InstancedMesh(
+      lampBundle.bulbGeometry,
+      lampBundle.bulbMaterial,
+      512
+    );
+    this.lampPoleInstanced.frustumCulled = false;
+    this.lampBulbInstanced.frustumCulled = false;
+
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+    unitBox.translate(0, 0.5, 0);
+    this.decoBuildingInstanced = new THREE.InstancedMesh(
+      unitBox,
+      palette.getStandardMaterial('art_deco_pink', 901),
+      256
+    );
+    this.downtownTowerInstanced = new THREE.InstancedMesh(
+      unitBox,
+      palette.getStandardMaterial('downtown_glass', 902),
+      256
+    );
+    this.decoBuildingInstanced.frustumCulled = false;
+    this.downtownTowerInstanced.frustumCulled = false;
+
+    this.rootGroup.add(
+      this.palmTrunkInstanced,
+      this.palmCanopyInstanced,
+      this.lampPoleInstanced,
+      this.lampBulbInstanced,
+      this.decoBuildingInstanced,
+      this.downtownTowerInstanced
+    );
+
+    // Build Depth-4 Quadtree (16x16 = 256 leaf chunks of 96m x 96m)
+    const half = WORLD_BOUNDS.HALF_SIZE_METERS;
+    this.rootNode = this.buildQuadtreeNode(0, 0, 0, {
+      min: { x: -half, y: -20, z: -half },
+      max: { x: half, y: 150, z: half },
+    });
+  }
+
+  private buildQuadtreeNode(depth: number, gx: number, gz: number, bounds: AABB): QuadtreeNode {
+    if (depth === WORLD_BOUNDS.QUADTREE_DEPTH) {
+      const key = makeChunkKey(gx, gz);
+      const cx = (bounds.min.x + bounds.max.x) * 0.5;
+      const cz = (bounds.min.z + bounds.max.z) * 0.5;
+      const district = computeDistrictAt(cx, cz);
+      const coord: ChunkCoord = { gridX: gx, gridZ: gz, depth };
+
+      const descriptor: ChunkDescriptor = {
+        key,
+        coord,
+        bounds,
+        district,
+        lod: 2,
+        state: 'unloaded',
+        entityIds: [],
+        lastAccessTimeMs: 0,
+      };
+
+      this.chunks.set(key, {
+        descriptor,
+        blueprint: generateChunkBlueprint(coord, bounds, district),
+        terrainMesh: null,
+        detailGroup: null,
+        hlodMesh: null,
+        hasCollider: false,
+      });
+
+      return {
+        id: `q_${depth}_${gx}_${gz}`,
+        depth,
+        bounds,
+        coord,
+        children: null,
+        leafKey: key,
+      };
+    }
+
+    const midX = (bounds.min.x + bounds.max.x) * 0.5;
+    const midZ = (bounds.min.z + bounds.max.z) * 0.5;
+    const nextDepth = depth + 1;
+
+    const children: QuadtreeNode[] = [
+      this.buildQuadtreeNode(nextDepth, gx * 2, gz * 2, {
+        min: { x: bounds.min.x, y: bounds.min.y, z: bounds.min.z },
+        max: { x: midX, y: bounds.max.y, z: midZ },
+      }),
+      this.buildQuadtreeNode(nextDepth, gx * 2 + 1, gz * 2, {
+        min: { x: midX, y: bounds.min.y, z: bounds.min.z },
+        max: { x: bounds.max.x, y: bounds.max.y, z: midZ },
+      }),
+      this.buildQuadtreeNode(nextDepth, gx * 2, gz * 2 + 1, {
+        min: { x: bounds.min.x, y: bounds.min.y, z: midZ },
+        max: { x: midX, y: bounds.max.y, z: bounds.max.z },
+      }),
+      this.buildQuadtreeNode(nextDepth, gx * 2 + 1, gz * 2 + 1, {
+        min: { x: midX, y: bounds.min.y, z: midZ },
+        max: { x: bounds.max.x, y: bounds.max.y, z: bounds.max.z },
+      }),
+    ];
+
+    return {
+      id: `q_${depth}_${gx}_${gz}`,
+      depth,
+      bounds,
+      coord: { gridX: gx, gridZ: gz, depth },
+      children,
+      leafKey: null,
+    };
+  }
+
+  get activeChunkCount(): number {
+    return this.activeCount;
+  }
+
+  getLoadedChunks(): readonly ChunkDescriptor[] {
+    const out: ChunkDescriptor[] = [];
+    for (const entry of this.chunks.values()) {
+      if (entry.descriptor.state === 'active') {
+        out.push(entry.descriptor);
+      }
+    }
+    return out;
+  }
+
+  getAllChunkDescriptors(): readonly ChunkDescriptor[] {
+    return Array.from(this.chunks.values(), (e) => e.descriptor);
+  }
+
+  /** Evaluates all 256 leaf chunks against distance rings & updates pools / LODs. */
+  updateStreamingAnchor(position: Vec3, _forward: Vec2, nowMs = Date.now()): void {
+    let activeTotal = 0;
+
+    for (const entry of this.chunks.values()) {
+      const dist = distanceToAABB2D(position.x, position.z, entry.descriptor.bounds);
+      let targetLod: ChunkLOD | null = null;
+
+      if (dist <= WORLD_BOUNDS.LOD0_RADIUS_METERS) {
+        targetLod = 0;
+      } else if (dist <= WORLD_BOUNDS.LOD1_RADIUS_METERS) {
+        targetLod = 1;
+      } else if (dist <= WORLD_BOUNDS.LOD2_RADIUS_METERS) {
+        targetLod = 2;
+      }
+
+      const prevState = entry.descriptor.state;
+      const prevLod = entry.descriptor.lod;
+
+      if (targetLod === null) {
+        if (prevState === 'active') {
+          this.evictChunkToPool(entry, nowMs);
+        }
+        continue;
+      }
+
+      activeTotal++;
+      if (prevState !== 'active' || prevLod !== targetLod) {
+        this.activateChunk(entry, targetLod, nowMs);
+      } else {
+        entry.descriptor = { ...entry.descriptor, lastAccessTimeMs: nowMs };
+      }
+    }
+
+    this.activeCount = activeTotal;
+    if (this.instancedDirty) {
+      this.rebuildInstancedBatches();
+      this.instancedDirty = false;
+    }
+  }
+
+  private activateChunk(entry: ChunkRuntimeEntry, lod: ChunkLOD, nowMs: number): void {
+    const prevState = entry.descriptor.state;
+    const prevLod = entry.descriptor.lod;
+
+    // 1. Ensure terrain mesh for LOD0 / LOD1 (or HLOD block for LOD2)
+    if (lod <= 1) {
+      if (entry.hlodMesh) {
+        entry.hlodMesh.visible = false;
+        this.hlodMeshPool.push(entry.hlodMesh);
+        entry.hlodMesh = null;
+      }
+      if (!entry.terrainMesh || prevLod !== lod) {
+        const buffers = buildChunkTerrainBuffers(entry.descriptor.key, entry.descriptor.bounds, lod);
+        this.applyTerrainBuffers(entry, buffers);
+      }
+    } else {
+      // LOD2: HLOD merged low-poly block
+      if (entry.terrainMesh) {
+        entry.terrainMesh.visible = false;
+        this.terrainMeshPool.push(entry.terrainMesh);
+        entry.terrainMesh = null;
+      }
+      if (entry.detailGroup) {
+        entry.detailGroup.visible = false;
+      }
+      if (!entry.hlodMesh) {
+        entry.hlodMesh = this.acquireHlodMesh(entry);
+      }
+      entry.hlodMesh.visible = true;
+    }
+
+    // 2. LOD0 detailed local group (Art Deco Hotels, Skyscrapers, Bridge Spans, Traffic Lights)
+    if (lod === 0) {
+      if (!entry.detailGroup) {
+        entry.detailGroup = this.buildChunkDetailGroup(entry);
+        this.rootGroup.add(entry.detailGroup);
+      }
+      entry.detailGroup.visible = true;
+    } else if (entry.detailGroup) {
+      entry.detailGroup.visible = false;
+    }
+
+    entry.descriptor = {
+      ...entry.descriptor,
+      lod,
+      state: 'active',
+      lastAccessTimeMs: nowMs,
+    };
+
+    if (prevState !== 'active' || prevLod !== lod) {
+      this.instancedDirty = true;
+      this.eventBus?.emit('chunk:loaded', {
+        chunkKey: entry.descriptor.key,
+        lod,
+      });
+    }
+  }
+
+  /** Applies worker or synchronous chunk buffers to a pooled terrain mesh & registers physics collider. */
+  applyTerrainBuffers(entry: ChunkRuntimeEntry, payload: ChunkGenerateResponsePayload): void {
+    let mesh = entry.terrainMesh;
+    if (!mesh) {
+      const pooled = this.terrainMeshPool.pop();
+      if (pooled) {
+        mesh = pooled;
+        mesh.visible = true;
+      } else {
+        mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.sharedTerrainMaterial);
+        mesh.receiveShadow = true;
+        this.rootGroup.add(mesh);
+      }
+      entry.terrainMesh = mesh;
+    }
+
+    const geo = mesh.geometry;
+    geo.setAttribute('position', new THREE.BufferAttribute(payload.positions, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(payload.normals, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(payload.uvs, 2));
+    geo.setAttribute('color', new THREE.BufferAttribute(payload.colors, 3));
+    geo.setIndex(new THREE.BufferAttribute(payload.indices, 1));
+    geo.computeBoundingSphere();
+
+    if (this.physics && payload.lod <= 1) {
+      const material =
+        entry.descriptor.district === 'ocean_beach' || entry.descriptor.district === 'atlantic_ocean'
+          ? 'sand'
+          : 'asphalt';
+      this.physics.registerStaticChunkCollider(
+        entry.descriptor.key,
+        payload.colliderVertices,
+        payload.colliderIndices,
+        material
+      );
+      entry.hasCollider = true;
+    }
+  }
+
+  private acquireHlodMesh(entry: ChunkRuntimeEntry): THREE.Mesh {
+    let mesh = this.hlodMeshPool.pop();
+    const b = entry.descriptor.bounds;
+    const cx = (b.min.x + b.max.x) * 0.5;
+    const cz = (b.min.z + b.max.z) * 0.5;
+    const isLand =
+      entry.descriptor.district === 'vice_strip' || entry.descriptor.district === 'downtown_island';
+    const blockHeight =
+      entry.descriptor.district === 'downtown_island'
+        ? 38
+        : entry.descriptor.district === 'vice_strip'
+          ? 14
+          : 1.0;
+
+    if (!mesh) {
+      mesh = new THREE.Mesh(new THREE.BoxGeometry(92, 1, 92), this.sharedHlodMaterial);
+      this.rootGroup.add(mesh);
+    }
+    mesh.scale.set(1, blockHeight, 1);
+    mesh.position.set(cx, isLand ? LAND_ELEVATION_Y + blockHeight * 0.5 : -0.8, cz);
+    mesh.visible = true;
+    return mesh;
+  }
+
+  private buildChunkDetailGroup(entry: ChunkRuntimeEntry): THREE.Group {
+    const group = new THREE.Group();
+    group.name = `detail_${entry.descriptor.key}`;
+    const b = entry.descriptor.bounds;
+    const cx = (b.min.x + b.max.x) * 0.5;
+    const cz = (b.min.z + b.max.z) * 0.5;
+
+    // Causeway Bridge spans
+    if (entry.descriptor.district === 'causeway_bridge' && b.min.z <= 24 && b.max.z >= -24) {
+      const bridge = createCausewayBridgeMesh(this.palette, WORLD_BOUNDS.LEAF_CHUNK_SIZE_METERS);
+      bridge.position.set(cx, computeCausewayDeckHeight(cx), 0);
+      group.add(bridge);
+    }
+
+    // Art Deco Hotels (LOD0 detailed meshes)
+    for (let i = 0; i < entry.blueprint.decoBlocks.length; i++) {
+      const spec = entry.blueprint.decoBlocks[i];
+      if (!spec) continue;
+      const hotel = createArtDecoHotelMesh(this.palette, {
+        width: spec.scaleX,
+        height: spec.scaleY,
+        depth: spec.scaleZ,
+        seed: entry.descriptor.coord.gridX * 31 + entry.descriptor.coord.gridZ * 17 + i,
+      });
+      hotel.position.set(spec.x, spec.y, spec.z);
+      group.add(hotel);
+    }
+
+    // Downtown Skyscrapers (LOD0 detailed meshes)
+    for (let i = 0; i < entry.blueprint.downtownBlocks.length; i++) {
+      const spec = entry.blueprint.downtownBlocks[i];
+      if (!spec) continue;
+      const tower = createDowntownSkyscraperMesh(
+        this.palette,
+        entry.descriptor.coord.gridX * 53 + entry.descriptor.coord.gridZ * 29 + i
+      );
+      tower.position.set(spec.x, spec.y, spec.z);
+      group.add(tower);
+    }
+
+    // Ocean Beach Lifeguard Towers
+    if (entry.descriptor.district === 'ocean_beach' && b.min.x <= 338 && b.max.x >= 300) {
+      const tower = createLifeguardTowerMesh(this.palette, entry.descriptor.coord.gridZ + 10);
+      tower.position.set(324, 0.9, cz);
+      group.add(tower);
+    }
+
+    // Traffic lights at Ocean Drive intersections
+    if (entry.descriptor.district === 'vice_strip' && b.min.x <= 275 && b.max.x >= 245) {
+      for (const crossZ of VICE_ROAD_LAYOUT.CROSS_STREETS_Z) {
+        if (crossZ >= b.min.z && crossZ < b.max.z) {
+          const light = createTrafficLightMesh('green');
+          light.position.set(248, LAND_ELEVATION_Y + SIDEWALK_STEP_Y, crossZ - 14);
+          group.add(light);
+        }
+      }
+    }
+
+    return group;
+  }
+
+  private evictChunkToPool(entry: ChunkRuntimeEntry, nowMs: number): void {
+    if (entry.terrainMesh) {
+      entry.terrainMesh.visible = false;
+      this.terrainMeshPool.push(entry.terrainMesh);
+      entry.terrainMesh = null;
+    }
+    if (entry.hlodMesh) {
+      entry.hlodMesh.visible = false;
+      this.hlodMeshPool.push(entry.hlodMesh);
+      entry.hlodMesh = null;
+    }
+    if (entry.detailGroup) {
+      entry.detailGroup.visible = false;
+    }
+    if (entry.hasCollider && this.physics) {
+      this.physics.unregisterStaticChunkCollider(entry.descriptor.key);
+      entry.hasCollider = false;
+    }
+
+    const nextState: ChunkState = 'pooled';
+    entry.descriptor = {
+      ...entry.descriptor,
+      state: nextState,
+      lastAccessTimeMs: nowMs,
+    };
+    this.instancedDirty = true;
+    this.eventBus?.emit('chunk:unloaded', { chunkKey: entry.descriptor.key });
+  }
+
+  /** Packs all active LOD0/LOD1 palms, streetlamps, and LOD1 modular blocks into 6 InstancedMesh draw calls. */
+  private rebuildInstancedBatches(): void {
+    let palmCount = 0;
+    let lampCount = 0;
+    let decoCount = 0;
+    let downtownCount = 0;
+
+    for (const entry of this.chunks.values()) {
+      if (entry.descriptor.state !== 'active' || entry.descriptor.lod === 2) continue;
+
+      const bp = entry.blueprint;
+      for (const p of bp.palms) {
+        if (palmCount >= 512) break;
+        this.dummyMatrix.position.set(p.x, p.y, p.z);
+        this.dummyMatrix.rotation.set(0, p.rotY, 0);
+        this.dummyMatrix.scale.set(p.scaleX, p.scaleY, p.scaleZ);
+        this.dummyMatrix.updateMatrix();
+        this.palmTrunkInstanced.setMatrixAt(palmCount, this.dummyMatrix.matrix);
+        this.palmCanopyInstanced.setMatrixAt(palmCount, this.dummyMatrix.matrix);
+        palmCount++;
+      }
+
+      for (const l of bp.streetlamps) {
+        if (lampCount >= 512) break;
+        this.dummyMatrix.position.set(l.x, l.y, l.z);
+        this.dummyMatrix.rotation.set(0, l.rotY, 0);
+        this.dummyMatrix.scale.set(l.scaleX, l.scaleY, l.scaleZ);
+        this.dummyMatrix.updateMatrix();
+        this.lampPoleInstanced.setMatrixAt(lampCount, this.dummyMatrix.matrix);
+        this.lampBulbInstanced.setMatrixAt(lampCount, this.dummyMatrix.matrix);
+        lampCount++;
+      }
+
+      // LOD1 buildings use InstancedMesh blocks (LOD0 uses full detailed meshes)
+      if (entry.descriptor.lod === 1) {
+        for (const d of bp.decoBlocks) {
+          if (decoCount >= 256) break;
+          this.dummyMatrix.position.set(d.x, d.y, d.z);
+          this.dummyMatrix.rotation.set(0, d.rotY, 0);
+          this.dummyMatrix.scale.set(d.scaleX, d.scaleY, d.scaleZ);
+          this.dummyMatrix.updateMatrix();
+          this.decoBuildingInstanced.setMatrixAt(decoCount, this.dummyMatrix.matrix);
+          decoCount++;
+        }
+        for (const t of bp.downtownBlocks) {
+          if (downtownCount >= 256) break;
+          this.dummyMatrix.position.set(t.x, t.y, t.z);
+          this.dummyMatrix.rotation.set(0, t.rotY, 0);
+          this.dummyMatrix.scale.set(t.scaleX, t.scaleY, t.scaleZ);
+          this.dummyMatrix.updateMatrix();
+          this.downtownTowerInstanced.setMatrixAt(downtownCount, this.dummyMatrix.matrix);
+          downtownCount++;
+        }
+      }
+    }
+
+    this.palmTrunkInstanced.count = palmCount;
+    this.palmCanopyInstanced.count = palmCount;
+    this.lampPoleInstanced.count = lampCount;
+    this.lampBulbInstanced.count = lampCount;
+    this.decoBuildingInstanced.count = decoCount;
+    this.downtownTowerInstanced.count = downtownCount;
+
+    this.palmTrunkInstanced.instanceMatrix.needsUpdate = true;
+    this.palmCanopyInstanced.instanceMatrix.needsUpdate = true;
+    this.lampPoleInstanced.instanceMatrix.needsUpdate = true;
+    this.lampBulbInstanced.instanceMatrix.needsUpdate = true;
+    this.decoBuildingInstanced.instanceMatrix.needsUpdate = true;
+    this.downtownTowerInstanced.instanceMatrix.needsUpdate = true;
+  }
+
+  attachDynamicEntityToChunk(_entityId: EntityId, _worldX: number, _worldZ: number): void {
+    // Reserved for dynamic prop tracking across chunks
+  }
+
+  dispose(): void {
+    for (const mesh of this.terrainMeshPool) mesh.geometry.dispose();
+    for (const mesh of this.hlodMeshPool) mesh.geometry.dispose();
+    for (const entry of this.chunks.values()) {
+      entry.terrainMesh?.geometry.dispose();
+      entry.hlodMesh?.geometry.dispose();
+      entry.detailGroup?.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+      });
+    }
+    this.palmTrunkInstanced.dispose();
+    this.palmCanopyInstanced.dispose();
+    this.lampPoleInstanced.dispose();
+    this.lampBulbInstanced.dispose();
+    this.decoBuildingInstanced.dispose();
+    this.downtownTowerInstanced.dispose();
+    this.sharedTerrainMaterial.dispose();
+    this.sharedHlodMaterial.dispose();
+    this.rootGroup.clear();
+  }
+}

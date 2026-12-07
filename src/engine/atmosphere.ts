@@ -1,0 +1,1044 @@
+import * as THREE from 'three';
+import type {
+  ColorRGB,
+  DynamicLightDescriptor,
+  NeonSignDescriptor,
+  TimeOfDayState,
+  Vec2,
+  WeatherState,
+  WeatherType,
+} from '../core/contracts/index.js';
+
+interface SkyKeyframe {
+  readonly hour: number;
+  readonly zenith: THREE.Color;
+  readonly mid: THREE.Color;
+  readonly horizon: THREE.Color;
+  readonly sunColor: THREE.Color;
+  readonly sunIntensity: number;
+  readonly hemiSky: THREE.Color;
+  readonly hemiGround: THREE.Color;
+  readonly hemiIntensity: number;
+  readonly fogColor: THREE.Color;
+  readonly waterShallow: THREE.Color;
+  readonly waterDeep: THREE.Color;
+}
+
+const SKY_KEYFRAMES: readonly SkyKeyframe[] = [
+  {
+    hour: 0,
+    zenith: new THREE.Color(0x05081b),
+    mid: new THREE.Color(0x0e1438),
+    horizon: new THREE.Color(0x211145),
+    sunColor: new THREE.Color(0x8aa8ff),
+    sunIntensity: 0.45,
+    hemiSky: new THREE.Color(0x1b2654),
+    hemiGround: new THREE.Color(0x160a24),
+    hemiIntensity: 0.55,
+    fogColor: new THREE.Color(0x0f122e),
+    waterShallow: new THREE.Color(0x0a3c59),
+    waterDeep: new THREE.Color(0x020d1f),
+  },
+  {
+    hour: 5.5,
+    zenith: new THREE.Color(0x1d1242),
+    mid: new THREE.Color(0x7c296a),
+    horizon: new THREE.Color(0xff6b8b),
+    sunColor: new THREE.Color(0xff8e6e),
+    sunIntensity: 1.1,
+    hemiSky: new THREE.Color(0x8f4f8e),
+    hemiGround: new THREE.Color(0x2d1832),
+    hemiIntensity: 0.75,
+    fogColor: new THREE.Color(0x7a3b69),
+    waterShallow: new THREE.Color(0x1c6e8c),
+    waterDeep: new THREE.Color(0x061f3b),
+  },
+  {
+    hour: 6.75,
+    zenith: new THREE.Color(0x3a6ea5),
+    mid: new THREE.Color(0xff8a7a),
+    horizon: new THREE.Color(0xffd194),
+    sunColor: new THREE.Color(0xffbe76),
+    sunIntensity: 2.3,
+    hemiSky: new THREE.Color(0xffbfa3),
+    hemiGround: new THREE.Color(0x4a353b),
+    hemiIntensity: 1.0,
+    fogColor: new THREE.Color(0xffc39e),
+    waterShallow: new THREE.Color(0x1aa6b7),
+    waterDeep: new THREE.Color(0x05385b),
+  },
+  {
+    hour: 12,
+    zenith: new THREE.Color(0x0077b6),
+    mid: new THREE.Color(0x00b4d8),
+    horizon: new THREE.Color(0x90e0ef),
+    sunColor: new THREE.Color(0xfff5e4),
+    sunIntensity: 3.1,
+    hemiSky: new THREE.Color(0x72dfee),
+    hemiGround: new THREE.Color(0x52483b),
+    hemiIntensity: 1.15,
+    fogColor: new THREE.Color(0x84d9e8),
+    waterShallow: new THREE.Color(0x14c9cb),
+    waterDeep: new THREE.Color(0x034066),
+  },
+  {
+    hour: 17.5,
+    zenith: new THREE.Color(0x1e4e8c),
+    mid: new THREE.Color(0xb84a8e),
+    horizon: new THREE.Color(0xff9f68),
+    sunColor: new THREE.Color(0xff9457),
+    sunIntensity: 2.2,
+    hemiSky: new THREE.Color(0xe67da3),
+    hemiGround: new THREE.Color(0x3a253d),
+    hemiIntensity: 0.95,
+    fogColor: new THREE.Color(0xd17594),
+    waterShallow: new THREE.Color(0x1b8ca6),
+    waterDeep: new THREE.Color(0x06294a),
+  },
+  {
+    hour: 18.75,
+    zenith: new THREE.Color(0x2a0845),
+    mid: new THREE.Color(0xb5179e),
+    horizon: new THREE.Color(0xff6d00),
+    sunColor: new THREE.Color(0xff4d8d),
+    sunIntensity: 1.35,
+    hemiSky: new THREE.Color(0x9d278b),
+    hemiGround: new THREE.Color(0x260c2e),
+    hemiIntensity: 0.8,
+    fogColor: new THREE.Color(0x6e1f68),
+    waterShallow: new THREE.Color(0x254e7a),
+    waterDeep: new THREE.Color(0x09132e),
+  },
+  {
+    hour: 20.25,
+    zenith: new THREE.Color(0x060a21),
+    mid: new THREE.Color(0x13133b),
+    horizon: new THREE.Color(0x2b104c),
+    sunColor: new THREE.Color(0x7c9bff),
+    sunIntensity: 0.5,
+    hemiSky: new THREE.Color(0x1f285e),
+    hemiGround: new THREE.Color(0x170b29),
+    hemiIntensity: 0.58,
+    fogColor: new THREE.Color(0x121333),
+    waterShallow: new THREE.Color(0x0b405e),
+    waterDeep: new THREE.Color(0x020f24),
+  },
+  {
+    hour: 24,
+    zenith: new THREE.Color(0x05081b),
+    mid: new THREE.Color(0x0e1438),
+    horizon: new THREE.Color(0x211145),
+    sunColor: new THREE.Color(0x8aa8ff),
+    sunIntensity: 0.45,
+    hemiSky: new THREE.Color(0x1b2654),
+    hemiGround: new THREE.Color(0x160a24),
+    hemiIntensity: 0.55,
+    fogColor: new THREE.Color(0x0f122e),
+    waterShallow: new THREE.Color(0x0a3c59),
+    waterDeep: new THREE.Color(0x020d1f),
+  },
+];
+
+interface WeatherPreset {
+  readonly rainIntensity: number;
+  readonly targetWetness: number;
+  readonly fogDensity: number;
+  readonly windSpeedMs: number;
+  readonly windDir: Vec2;
+  readonly sunDimFactor: number;
+  readonly skyDesaturation: number;
+}
+
+const WEATHER_PRESETS: Readonly<Record<WeatherType, WeatherPreset>> = {
+  clear: {
+    rainIntensity: 0,
+    targetWetness: 0,
+    fogDensity: 0.00042,
+    windSpeedMs: 4.2,
+    windDir: { x: -0.85, y: 0.52 },
+    sunDimFactor: 1.0,
+    skyDesaturation: 0.0,
+  },
+  tropical_clouds: {
+    rainIntensity: 0,
+    targetWetness: 0.05,
+    fogDensity: 0.00082,
+    windSpeedMs: 6.8,
+    windDir: { x: -0.92, y: 0.39 },
+    sunDimFactor: 0.72,
+    skyDesaturation: 0.18,
+  },
+  storm_rain: {
+    rainIntensity: 1.0,
+    targetWetness: 1.0,
+    fogDensity: 0.00185,
+    windSpeedMs: 14.5,
+    windDir: { x: -0.78, y: -0.62 },
+    sunDimFactor: 0.34,
+    skyDesaturation: 0.55,
+  },
+  neon_fog: {
+    rainIntensity: 0.06,
+    targetWetness: 0.35,
+    fogDensity: 0.0038,
+    windSpeedMs: 2.6,
+    windDir: { x: -0.45, y: 0.89 },
+    sunDimFactor: 0.48,
+    skyDesaturation: 0.2,
+  },
+};
+
+const SKY_VERTEX_SHADER = /* glsl */ `
+  varying vec3 vLocalDir;
+  void main() {
+    vLocalDir = normalize(position);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const SKY_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uZenithColor;
+  uniform vec3 uMidColor;
+  uniform vec3 uHorizonColor;
+  uniform vec3 uSunDir;
+  uniform vec3 uSunColor;
+  uniform float uNightFactor;
+
+  varying vec3 vLocalDir;
+
+  float hash31(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+  }
+
+  void main() {
+    vec3 dir = normalize(vLocalDir);
+    float h = clamp(dir.y, 0.0, 1.0);
+
+    vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.28, h));
+    col = mix(col, uZenithColor, smoothstep(0.22, 0.88, h));
+
+    // Sun / Moon disc + atmospheric halo
+    float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+    float halo = pow(sunDot, 12.0) * 0.38;
+    float disc = smoothstep(0.9985, 0.9996, sunDot) * 2.2;
+    col += uSunColor * (halo + disc);
+
+    // Subtle Miami night starfield
+    if (uNightFactor > 0.05 && dir.y > 0.05) {
+      vec3 grid = floor(dir * 260.0);
+      float star = step(0.9965, hash31(grid));
+      col += vec3(0.85, 0.92, 1.0) * star * uNightFactor * smoothstep(0.05, 0.45, dir.y) * 0.9;
+    }
+
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+interface WetBaseline {
+  roughness: number;
+  metalness: number;
+  envMapIntensity: number;
+  clearcoat: number;
+  clearcoatRoughness: number;
+}
+
+interface NeonSignEntry {
+  readonly descriptor: NeonSignDescriptor;
+  readonly group: THREE.Group;
+  readonly material: THREE.MeshStandardMaterial;
+  readonly baseColor: THREE.Color;
+  readonly pointLight: THREE.PointLight | null;
+}
+
+interface DynamicLightEntry {
+  readonly id: string;
+  readonly light: THREE.PointLight | THREE.SpotLight;
+  readonly target: THREE.Object3D | null;
+}
+
+const RAIN_PARTICLE_COUNT = 2200;
+const RAIN_VOLUME_XZ = 68;
+const RAIN_VOLUME_Y = 34;
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function normalizeHour(hour: number): number {
+  const mod = hour % 24;
+  return mod < 0 ? mod + 24 : mod;
+}
+
+function toThreeColor(rgb: ColorRGB, target: THREE.Color): THREE.Color {
+  return target.setRGB(rgb.r, rgb.g, rgb.b);
+}
+
+export class AtmosphereController {
+  private readonly scene: THREE.Scene;
+  private readonly isWebGPU: boolean;
+
+  // Lights
+  public readonly sunLight: THREE.DirectionalLight;
+  public readonly hemiLight: THREE.HemisphereLight;
+  public readonly ambientLight: THREE.AmbientLight;
+  private readonly lightningLight: THREE.DirectionalLight;
+
+  // Fog
+  public readonly fog: THREE.FogExp2;
+
+  // SkyDome
+  private skyMesh: THREE.Mesh;
+  private skyShaderUniforms: {
+    uZenithColor: { value: THREE.Color };
+    uMidColor: { value: THREE.Color };
+    uHorizonColor: { value: THREE.Color };
+    uSunDir: { value: THREE.Vector3 };
+    uSunColor: { value: THREE.Color };
+    uNightFactor: { value: number };
+  } | null = null;
+  private skyVertexMaterial: THREE.MeshBasicMaterial | null = null;
+  private skyColorAttr: THREE.BufferAttribute | null = null;
+
+  // Rain InstancedMesh
+  private readonly rainMesh: THREE.InstancedMesh;
+  private readonly rainMaterial: THREE.MeshBasicMaterial;
+  private readonly rainOffsets: Float32Array;
+  private readonly rainSpeeds: Float32Array;
+  private readonly rainDummy = new THREE.Object3D();
+
+  // Dynamic lights & neon signs
+  private readonly neonSigns = new Map<string, NeonSignEntry>();
+  private readonly dynamicLights = new Map<string, DynamicLightEntry>();
+  private readonly wetMaterials = new Map<THREE.Material, WetBaseline>();
+
+  // State
+  private timeOfDayState: TimeOfDayState;
+  private weatherState: WeatherState;
+  private weatherFrom: WeatherType;
+  private weatherTransitionDuration = 0;
+  private weatherTransitionElapsed = 0;
+  private currentRainIntensity = 0;
+  private currentRoadWetness = 0;
+  private currentFogDensity = WEATHER_PRESETS.clear.fogDensity;
+  private currentWindSpeed = WEATHER_PRESETS.clear.windSpeedMs;
+  private currentWindDir: Vec2 = { ...WEATHER_PRESETS.clear.windDir };
+
+  // Lightning state
+  private nextLightningCountdown = 3.5;
+  private lightningIntensity = 0;
+
+  // Computed colors for ocean & sky sharing
+  public readonly sunDirection = new THREE.Vector3(0.4, 0.8, 0.3);
+  public readonly currentZenithColor = new THREE.Color();
+  public readonly currentMidColor = new THREE.Color();
+  public readonly currentHorizonColor = new THREE.Color();
+  public readonly currentSunColor = new THREE.Color();
+  public readonly currentFogColor = new THREE.Color();
+  public readonly currentWaterShallowColor = new THREE.Color();
+  public readonly currentWaterDeepColor = new THREE.Color();
+
+  // Scratch vectors/colors
+  private readonly stormGrayColor = new THREE.Color(0x3a4759);
+  private readonly neonFogTint = new THREE.Color(0x351754);
+  private readonly tempColor = new THREE.Color();
+  private lastSkyVertexUpdateHour = -999;
+
+  constructor(
+    scene: THREE.Scene,
+    isWebGPU: boolean,
+    initialHour: number,
+    initialWeather: WeatherType
+  ) {
+    this.scene = scene;
+    this.isWebGPU = isWebGPU;
+
+    const normalizedHour = normalizeHour(initialHour);
+    this.timeOfDayState = {
+      hour: normalizedHour,
+      timeScale: 1.0,
+      sunElevationRad: 0,
+      sunAzimuthRad: 0,
+      isNight: normalizedHour < 6.0 || normalizedHour >= 19.5,
+      neonIntensity: 0.2,
+    };
+
+    const preset = WEATHER_PRESETS[initialWeather];
+    this.weatherFrom = initialWeather;
+    this.currentRainIntensity = preset.rainIntensity;
+    this.currentRoadWetness = preset.targetWetness;
+    this.currentFogDensity = preset.fogDensity;
+    this.currentWindSpeed = preset.windSpeedMs;
+    this.currentWindDir = { ...preset.windDir };
+
+    this.weatherState = {
+      current: initialWeather,
+      target: initialWeather,
+      transitionProgress: 1,
+      rainIntensity: this.currentRainIntensity,
+      roadWetness: this.currentRoadWetness,
+      windDirection: this.currentWindDir,
+      windSpeedMs: this.currentWindSpeed,
+      fogDensity: this.currentFogDensity,
+    };
+
+    // Scene Fog
+    this.fog = new THREE.FogExp2(0x84d9e8, this.currentFogDensity);
+    this.scene.fog = this.fog;
+
+    // Primary Sun/Moon directional light
+    this.sunLight = new THREE.DirectionalLight(0xfff5e4, 2.8);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.camera.near = 1;
+    this.sunLight.shadow.camera.far = 260;
+    const shadowExtent = 95;
+    this.sunLight.shadow.camera.left = -shadowExtent;
+    this.sunLight.shadow.camera.right = shadowExtent;
+    this.sunLight.shadow.camera.top = shadowExtent;
+    this.sunLight.shadow.camera.bottom = -shadowExtent;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.025;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+
+    // Lightning flash directional light
+    this.lightningLight = new THREE.DirectionalLight(0xd9ebff, 0);
+    this.lightningLight.position.set(40, 120, -30);
+    this.scene.add(this.lightningLight);
+
+    // Hemisphere + ambient fill
+    this.hemiLight = new THREE.HemisphereLight(0x72dfee, 0x52483b, 1.0);
+    this.scene.add(this.hemiLight);
+
+    this.ambientLight = new THREE.AmbientLight(0x3a4a6b, 0.35);
+    this.scene.add(this.ambientLight);
+
+    // SkyDome
+    this.skyMesh = this.createSkyDome();
+    this.scene.add(this.skyMesh);
+
+    // GPU-Instanced Rain Particles
+    const rainGeo = new THREE.BoxGeometry(0.018, 0.72, 0.018);
+    this.rainMaterial = new THREE.MeshBasicMaterial({
+      color: 0xc2ddff,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    this.rainMesh = new THREE.InstancedMesh(rainGeo, this.rainMaterial, RAIN_PARTICLE_COUNT);
+    this.rainMesh.name = 'weather_rain_instanced';
+    this.rainMesh.frustumCulled = false;
+    this.rainMesh.visible = this.currentRainIntensity > 0.01;
+
+    this.rainOffsets = new Float32Array(RAIN_PARTICLE_COUNT * 3);
+    this.rainSpeeds = new Float32Array(RAIN_PARTICLE_COUNT);
+    for (let i = 0; i < RAIN_PARTICLE_COUNT; i++) {
+      const idx = i * 3;
+      this.rainOffsets[idx] = (Math.random() - 0.5) * RAIN_VOLUME_XZ;
+      this.rainOffsets[idx + 1] = Math.random() * RAIN_VOLUME_Y;
+      this.rainOffsets[idx + 2] = (Math.random() - 0.5) * RAIN_VOLUME_XZ;
+      this.rainSpeeds[i] = 22 + Math.random() * 12;
+    }
+    this.scene.add(this.rainMesh);
+
+    this.evaluateDayNightLighting(new THREE.Vector3(0, 0, 0));
+  }
+
+  private createSkyDome(): THREE.Mesh {
+    const geometry = new THREE.SphereGeometry(2400, 32, 20);
+    if (!this.isWebGPU) {
+      this.skyShaderUniforms = {
+        uZenithColor: { value: new THREE.Color(0x0077b6) },
+        uMidColor: { value: new THREE.Color(0x00b4d8) },
+        uHorizonColor: { value: new THREE.Color(0x90e0ef) },
+        uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+        uSunColor: { value: new THREE.Color(0xfff5e4) },
+        uNightFactor: { value: 0 },
+      };
+      const mat = new THREE.ShaderMaterial({
+        uniforms: this.skyShaderUniforms,
+        vertexShader: SKY_VERTEX_SHADER,
+        fragmentShader: SKY_FRAGMENT_SHADER,
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+      });
+      const mesh = new THREE.Mesh(geometry, mat);
+      mesh.name = 'vice_city_skydome';
+      mesh.frustumCulled = false;
+      mesh.renderOrder = -10;
+      return mesh;
+    }
+
+    // WebGPU-compatible vertex-colored sky dome (zero custom ShaderMaterial)
+    const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute;
+    const colors = new Float32Array(posAttr.count * 3);
+    this.skyColorAttr = new THREE.BufferAttribute(colors, 3);
+    geometry.setAttribute('color', this.skyColorAttr);
+    this.skyVertexMaterial = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+    });
+    const mesh = new THREE.Mesh(geometry, this.skyVertexMaterial);
+    mesh.name = 'vice_city_skydome_webgpu';
+    mesh.frustumCulled = false;
+    mesh.renderOrder = -10;
+    return mesh;
+  }
+
+  public getTimeOfDay(): TimeOfDayState {
+    return this.timeOfDayState;
+  }
+
+  public getWeather(): WeatherState {
+    return this.weatherState;
+  }
+
+  public setTimeOfDay(hour: number, timeScale?: number): void {
+    const normalized = normalizeHour(hour);
+    const nextScale = timeScale !== undefined ? Math.max(0, timeScale) : this.timeOfDayState.timeScale;
+    this.timeOfDayState = {
+      ...this.timeOfDayState,
+      hour: normalized,
+      timeScale: nextScale,
+    };
+    this.lastSkyVertexUpdateHour = -999;
+  }
+
+  public setWeather(weather: WeatherType, transitionSeconds = 4.0): void {
+    if (weather === this.weatherState.target && this.weatherState.transitionProgress >= 1) {
+      return;
+    }
+    this.weatherFrom = this.weatherState.current;
+    this.weatherTransitionDuration = Math.max(0.05, transitionSeconds);
+    this.weatherTransitionElapsed = 0;
+    this.weatherState = {
+      ...this.weatherState,
+      target: weather,
+      transitionProgress: transitionSeconds <= 0.05 ? 1 : 0,
+    };
+    if (transitionSeconds <= 0.05) {
+      const preset = WEATHER_PRESETS[weather];
+      this.currentRainIntensity = preset.rainIntensity;
+      this.currentRoadWetness = preset.targetWetness;
+      this.currentFogDensity = preset.fogDensity;
+      this.currentWindSpeed = preset.windSpeedMs;
+      this.currentWindDir = { ...preset.windDir };
+      this.weatherState = {
+        current: weather,
+        target: weather,
+        transitionProgress: 1,
+        rainIntensity: this.currentRainIntensity,
+        roadWetness: this.currentRoadWetness,
+        windDirection: this.currentWindDir,
+        windSpeedMs: this.currentWindSpeed,
+        fogDensity: this.currentFogDensity,
+      };
+    }
+  }
+
+  public setShadowMapSize(size: 512 | 1024 | 2048 | 4096, enabled: boolean): void {
+    this.sunLight.castShadow = enabled;
+    if (this.sunLight.shadow.mapSize.x !== size) {
+      this.sunLight.shadow.mapSize.set(size, size);
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
+  }
+
+  public registerNeonSign(sign: NeonSignDescriptor): void {
+    if (this.neonSigns.has(sign.id)) {
+      this.unregisterNeonSign(sign.id);
+    }
+
+    const group = new THREE.Group();
+    group.name = `neon_sign_${sign.id}`;
+    group.position.set(sign.position.x, sign.position.y, sign.position.z);
+    group.quaternion.set(sign.rotation.x, sign.rotation.y, sign.rotation.z, sign.rotation.w);
+
+    const baseColor = toThreeColor(sign.color, new THREE.Color());
+    // Emissive intensity > 1.0 triggers selective bloom (luminanceThreshold > 1.0)
+    const hdrStrength = Math.max(1.25, sign.emissiveStrength * 2.2);
+    const material = new THREE.MeshStandardMaterial({
+      color: baseColor.clone().multiplyScalar(0.2),
+      emissive: baseColor.clone(),
+      emissiveIntensity: hdrStrength,
+      roughness: 0.25,
+      metalness: 0.1,
+      toneMapped: false,
+    });
+
+    const tubeGeo = new THREE.BoxGeometry(sign.dimensions.x, sign.dimensions.y, 0.14);
+    const tubeMesh = new THREE.Mesh(tubeGeo, material);
+    group.add(tubeMesh);
+
+    // Subtle local light bounce for Vice City night reflections
+    let pointLight: THREE.PointLight | null = null;
+    if (this.neonSigns.size < 24) {
+      pointLight = new THREE.PointLight(baseColor, sign.emissiveStrength * 1.4, 18, 2);
+      pointLight.position.set(0, 0, 0.45);
+      group.add(pointLight);
+    }
+
+    this.scene.add(group);
+    this.neonSigns.set(sign.id, {
+      descriptor: sign,
+      group,
+      material,
+      baseColor,
+      pointLight,
+    });
+  }
+
+  public unregisterNeonSign(signId: string): void {
+    const entry = this.neonSigns.get(signId);
+    if (!entry) return;
+    this.scene.remove(entry.group);
+    for (const child of entry.group.children) {
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+      }
+    }
+    entry.material.dispose();
+    this.neonSigns.delete(signId);
+  }
+
+  public setDynamicLight(lightDesc: DynamicLightDescriptor): void {
+    const existing = this.dynamicLights.get(lightDesc.id);
+    if (existing) {
+      toThreeColor(lightDesc.color, existing.light.color);
+      existing.light.intensity = lightDesc.intensity;
+      existing.light.distance = lightDesc.rangeMeters;
+      existing.light.position.set(lightDesc.position.x, lightDesc.position.y, lightDesc.position.z);
+
+      if (existing.light instanceof THREE.SpotLight && existing.target) {
+        const dir = lightDesc.direction ?? { x: 0, y: -1, z: 0 };
+        existing.target.position.set(
+          lightDesc.position.x + dir.x * 10,
+          lightDesc.position.y + dir.y * 10,
+          lightDesc.position.z + dir.z * 10
+        );
+        if (lightDesc.spotAngleRad !== undefined) {
+          existing.light.angle = lightDesc.spotAngleRad;
+        }
+      }
+      return;
+    }
+
+    const threeColor = toThreeColor(lightDesc.color, new THREE.Color());
+    if (lightDesc.kind === 'spot') {
+      const spot = new THREE.SpotLight(
+        threeColor,
+        lightDesc.intensity,
+        lightDesc.rangeMeters,
+        lightDesc.spotAngleRad ?? Math.PI / 5,
+        0.35,
+        2
+      );
+      spot.position.set(lightDesc.position.x, lightDesc.position.y, lightDesc.position.z);
+      const target = new THREE.Object3D();
+      const dir = lightDesc.direction ?? { x: 0, y: -1, z: 0 };
+      target.position.set(
+        lightDesc.position.x + dir.x * 10,
+        lightDesc.position.y + dir.y * 10,
+        lightDesc.position.z + dir.z * 10
+      );
+      spot.target = target;
+      this.scene.add(spot);
+      this.scene.add(target);
+      this.dynamicLights.set(lightDesc.id, { id: lightDesc.id, light: spot, target });
+    } else {
+      const point = new THREE.PointLight(threeColor, lightDesc.intensity, lightDesc.rangeMeters, 2);
+      point.position.set(lightDesc.position.x, lightDesc.position.y, lightDesc.position.z);
+      this.scene.add(point);
+      this.dynamicLights.set(lightDesc.id, { id: lightDesc.id, light: point, target: null });
+    }
+  }
+
+  public removeDynamicLight(lightId: string): void {
+    const entry = this.dynamicLights.get(lightId);
+    if (!entry) return;
+    this.scene.remove(entry.light);
+    if (entry.target) {
+      this.scene.remove(entry.target);
+    }
+    entry.light.dispose();
+    this.dynamicLights.delete(lightId);
+  }
+
+  /**
+   * Registers an asphalt/road material so its roughness, clearcoat, and envMapIntensity
+   * modulate dynamically with weather.roadWetness.
+   */
+  public registerWetSurfaceMaterial(material: THREE.Material): void {
+    if (this.wetMaterials.has(material)) return;
+    if (!(material instanceof THREE.MeshStandardMaterial)) return;
+
+    const physical = material instanceof THREE.MeshPhysicalMaterial ? material : null;
+    this.wetMaterials.set(material, {
+      roughness: material.roughness,
+      metalness: material.metalness,
+      envMapIntensity: material.envMapIntensity,
+      clearcoat: physical ? physical.clearcoat : 0,
+      clearcoatRoughness: physical ? physical.clearcoatRoughness : 0.4,
+    });
+  }
+
+  /**
+   * Automatically discovers wet-road materials inside a newly attached World/Entity Object3D.
+   */
+  public inspectObjectForWetMaterials(object: THREE.Object3D): void {
+    object.traverse((node) => {
+      if (!(node instanceof THREE.Mesh)) return;
+      const matField = node.material;
+      const mats = Array.isArray(matField) ? matField : [matField];
+      for (const mat of mats) {
+        if (!mat) continue;
+        const isWetTagged =
+          mat.userData['isAsphalt'] === true ||
+          mat.userData['wetSurface'] === true ||
+          node.userData['isAsphalt'] === true ||
+          /asphalt|road|street|pavement/i.test(mat.name) ||
+          /asphalt|road|street|pavement/i.test(node.name);
+        if (isWetTagged) {
+          this.registerWetSurfaceMaterial(mat);
+        }
+      }
+    });
+  }
+
+  public update(frameDt: number, elapsedSeconds: number, cameraPos: THREE.Vector3): void {
+    // 1. Advance time-of-day clock (1 real sec * timeScale = in-game seconds)
+    if (this.timeOfDayState.timeScale > 0 && frameDt > 0) {
+      const deltaHours = (frameDt * this.timeOfDayState.timeScale) / 3600;
+      const nextHour = normalizeHour(this.timeOfDayState.hour + deltaHours);
+      this.timeOfDayState = {
+        ...this.timeOfDayState,
+        hour: nextHour,
+      };
+    }
+
+    // 2. Update weather interpolation & road wetness inertia
+    this.updateWeather(frameDt);
+
+    // 3. Evaluate day/night palette & sun/moon/fog
+    this.evaluateDayNightLighting(cameraPos);
+
+    // 4. Update lightning flashes during storm_rain
+    this.updateLightning(frameDt);
+
+    // 5. Update instanced rain particles around camera
+    this.updateRainParticles(frameDt, cameraPos);
+
+    // 6. Update wet asphalt materials
+    this.updateWetAsphaltMaterials();
+
+    // 7. Update neon sign flicker & intensity
+    this.updateNeonSigns(elapsedSeconds);
+  }
+
+  private updateWeather(frameDt: number): void {
+    const fromPreset = WEATHER_PRESETS[this.weatherFrom];
+    const targetPreset = WEATHER_PRESETS[this.weatherState.target];
+
+    let progress = this.weatherState.transitionProgress;
+    if (progress < 1 && this.weatherTransitionDuration > 0) {
+      this.weatherTransitionElapsed += frameDt;
+      progress = clamp01(this.weatherTransitionElapsed / this.weatherTransitionDuration);
+    }
+
+    const smoothT = progress * progress * (3 - 2 * progress);
+    this.currentRainIntensity = lerp(fromPreset.rainIntensity, targetPreset.rainIntensity, smoothT);
+    this.currentFogDensity = lerp(fromPreset.fogDensity, targetPreset.fogDensity, smoothT);
+    this.currentWindSpeed = lerp(fromPreset.windSpeedMs, targetPreset.windSpeedMs, smoothT);
+    const wx = lerp(fromPreset.windDir.x, targetPreset.windDir.x, smoothT);
+    const wy = lerp(fromPreset.windDir.y, targetPreset.windDir.y, smoothT);
+    const wLen = Math.hypot(wx, wy) || 1;
+    this.currentWindDir = { x: wx / wLen, y: wy / wLen };
+
+    // Wetness wets rapidly in rain, dries more slowly once clear
+    const targetWet = targetPreset.targetWetness;
+    const rate = targetWet > this.currentRoadWetness ? 0.22 : 0.05;
+    const step = 1 - Math.exp(-rate * Math.max(frameDt, 0));
+    this.currentRoadWetness = lerp(this.currentRoadWetness, targetWet, step);
+
+    const resolvedCurrent = progress >= 0.5 ? this.weatherState.target : this.weatherFrom;
+    this.weatherState = {
+      current: resolvedCurrent,
+      target: this.weatherState.target,
+      transitionProgress: progress,
+      rainIntensity: this.currentRainIntensity,
+      roadWetness: this.currentRoadWetness,
+      windDirection: this.currentWindDir,
+      windSpeedMs: this.currentWindSpeed,
+      fogDensity: this.currentFogDensity,
+    };
+  }
+
+  private evaluateDayNightLighting(cameraPos: THREE.Vector3): void {
+    const hour = this.timeOfDayState.hour;
+
+    // Locate bracketing keyframes
+    let prev = SKY_KEYFRAMES[0]!;
+    let next = SKY_KEYFRAMES[SKY_KEYFRAMES.length - 1]!;
+    for (let i = 0; i < SKY_KEYFRAMES.length - 1; i++) {
+      const a = SKY_KEYFRAMES[i]!;
+      const b = SKY_KEYFRAMES[i + 1]!;
+      if (hour >= a.hour && hour <= b.hour) {
+        prev = a;
+        next = b;
+        break;
+      }
+    }
+
+    const span = Math.max(0.0001, next.hour - prev.hour);
+    const t = clamp01((hour - prev.hour) / span);
+    const st = t * t * (3 - 2 * t);
+
+    this.currentZenithColor.copy(prev.zenith).lerp(next.zenith, st);
+    this.currentMidColor.copy(prev.mid).lerp(next.mid, st);
+    this.currentHorizonColor.copy(prev.horizon).lerp(next.horizon, st);
+    this.currentSunColor.copy(prev.sunColor).lerp(next.sunColor, st);
+    this.currentFogColor.copy(prev.fogColor).lerp(next.fogColor, st);
+    this.currentWaterShallowColor.copy(prev.waterShallow).lerp(next.waterShallow, st);
+    this.currentWaterDeepColor.copy(prev.waterDeep).lerp(next.waterDeep, st);
+
+    // Modulate sky/fog by weather
+    const stormBlend = clamp01(this.currentRainIntensity * 0.78);
+    if (stormBlend > 0.001) {
+      this.currentZenithColor.lerp(this.stormGrayColor, stormBlend * 0.75);
+      this.currentMidColor.lerp(this.stormGrayColor, stormBlend * 0.7);
+      this.currentHorizonColor.lerp(this.stormGrayColor, stormBlend * 0.65);
+      this.currentFogColor.lerp(this.stormGrayColor, stormBlend * 0.72);
+    }
+
+    if (this.weatherState.target === 'neon_fog' || this.weatherState.current === 'neon_fog') {
+      const fogBlend = clamp01((this.currentFogDensity - 0.0008) / 0.003) * 0.65;
+      this.currentFogColor.lerp(this.neonFogTint, fogBlend);
+      this.currentHorizonColor.lerp(this.neonFogTint, fogBlend * 0.7);
+    }
+
+    // Sun/Moon orbital trajectory (East at 6h -> Zenith at 12h -> West at 18h)
+    const dayAngle = ((hour - 6) / 24) * Math.PI * 2;
+    const sunElev = Math.sin(dayAngle) * 1.18;
+    const sunAzim = Math.cos(dayAngle);
+    const isNight = hour < 6.0 || hour >= 19.25;
+
+    // During night, flip light vector to Moon high arc so shadows still render cleanly
+    const lightY = isNight ? Math.max(0.32, Math.abs(Math.sin(dayAngle)) * 0.85) : Math.max(0.14, Math.sin(dayAngle));
+    const lightX = isNight ? -sunAzim * 0.65 : sunAzim * 0.85;
+    const lightZ = 0.32;
+    this.sunDirection.set(lightX, lightY, lightZ).normalize();
+
+    // Neon intensity: full brightness at night/sunset/dawn, dimmed during tropical noon
+    let neonIntensity = 0.14;
+    if (hour >= 17.5 && hour < 19.5) {
+      neonIntensity = lerp(0.14, 1.0, (hour - 17.5) / 2.0);
+    } else if (hour >= 19.5 || hour < 5.5) {
+      neonIntensity = 1.0;
+    } else if (hour >= 5.5 && hour < 7.5) {
+      neonIntensity = lerp(1.0, 0.14, (hour - 5.5) / 2.0);
+    }
+    if (this.weatherState.target === 'neon_fog' || this.weatherState.current === 'neon_fog') {
+      neonIntensity = Math.max(neonIntensity, 0.85);
+    }
+    if (this.currentRainIntensity > 0.2) {
+      neonIntensity = Math.max(neonIntensity, 0.72);
+    }
+
+    this.timeOfDayState = {
+      ...this.timeOfDayState,
+      sunElevationRad: sunElev,
+      sunAzimuthRad: Math.atan2(lightZ, lightX),
+      isNight,
+      neonIntensity,
+    };
+
+    const weatherSunScale = lerp(1.0, 0.36, this.currentRainIntensity);
+    const sunIntensity = lerp(prev.sunIntensity, next.sunIntensity, st) * weatherSunScale;
+    const hemiIntensity = lerp(prev.hemiIntensity, next.hemiIntensity, st);
+
+    // Snap directional shadow camera near player/camera to keep crisp shadows
+    const snapX = Math.round(cameraPos.x / 4) * 4;
+    const snapZ = Math.round(cameraPos.z / 4) * 4;
+    this.sunLight.position.set(
+      snapX + this.sunDirection.x * 110,
+      this.sunDirection.y * 110,
+      snapZ + this.sunDirection.z * 110
+    );
+    this.sunLight.target.position.set(snapX, 0, snapZ);
+    this.sunLight.color.copy(this.currentSunColor);
+    this.sunLight.intensity = sunIntensity;
+
+    this.hemiLight.color.copy(prev.hemiSky).lerp(next.hemiSky, st);
+    this.hemiLight.groundColor.copy(prev.hemiGround).lerp(next.hemiGround, st);
+    this.hemiLight.intensity = hemiIntensity;
+
+    this.fog.color.copy(this.currentFogColor);
+    this.fog.density = this.currentFogDensity;
+    this.scene.background = this.currentFogColor;
+
+    // Sync SkyDome
+    this.skyMesh.position.copy(cameraPos);
+    const nightFactor = isNight ? 1.0 : clamp01(1.0 - (sunElev + 0.1) * 3.0);
+    if (this.skyShaderUniforms) {
+      this.skyShaderUniforms.uZenithColor.value.copy(this.currentZenithColor);
+      this.skyShaderUniforms.uMidColor.value.copy(this.currentMidColor);
+      this.skyShaderUniforms.uHorizonColor.value.copy(this.currentHorizonColor);
+      this.skyShaderUniforms.uSunDir.value.copy(this.sunDirection);
+      this.skyShaderUniforms.uSunColor.value.copy(this.currentSunColor);
+      this.skyShaderUniforms.uNightFactor.value = nightFactor;
+    } else if (this.skyColorAttr && Math.abs(hour - this.lastSkyVertexUpdateHour) > 0.02) {
+      this.lastSkyVertexUpdateHour = hour;
+      const posAttr = this.skyMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < posAttr.count; i++) {
+        const yNorm = clamp01(posAttr.getY(i) / 2400);
+        this.tempColor.copy(this.currentHorizonColor);
+        if (yNorm < 0.28) {
+          this.tempColor.lerp(this.currentMidColor, yNorm / 0.28);
+        } else {
+          this.tempColor.copy(this.currentMidColor).lerp(this.currentZenithColor, (yNorm - 0.28) / 0.72);
+        }
+        this.skyColorAttr.setXYZ(i, this.tempColor.r, this.tempColor.g, this.tempColor.b);
+      }
+      this.skyColorAttr.needsUpdate = true;
+    }
+  }
+
+  private updateLightning(frameDt: number): void {
+    if (this.currentRainIntensity < 0.55) {
+      this.lightningIntensity = Math.max(0, this.lightningIntensity - frameDt * 14);
+      this.lightningLight.intensity = this.lightningIntensity;
+      return;
+    }
+
+    this.nextLightningCountdown -= frameDt;
+    if (this.nextLightningCountdown <= 0) {
+      this.lightningIntensity = 6.5 + Math.random() * 4.5;
+      this.lightningLight.position.set(
+        (Math.random() - 0.5) * 240,
+        140,
+        (Math.random() - 0.5) * 240
+      );
+      this.nextLightningCountdown = 3.2 + Math.random() * 6.5;
+    } else {
+      this.lightningIntensity = Math.max(0, this.lightningIntensity - frameDt * 22);
+    }
+    this.lightningLight.intensity = this.lightningIntensity;
+  }
+
+  private updateRainParticles(frameDt: number, cameraPos: THREE.Vector3): void {
+    if (this.currentRainIntensity <= 0.02) {
+      this.rainMesh.visible = false;
+      return;
+    }
+
+    this.rainMesh.visible = true;
+    this.rainMaterial.opacity = 0.45 * this.currentRainIntensity;
+    const activeDrops = Math.max(100, Math.floor(RAIN_PARTICLE_COUNT * this.currentRainIntensity));
+    this.rainMesh.count = activeDrops;
+
+    const windX = this.currentWindDir.x * this.currentWindSpeed * 0.35;
+    const windZ = this.currentWindDir.y * this.currentWindSpeed * 0.35;
+    const slantZ = Math.atan2(windX, 24);
+    const slantX = -Math.atan2(windZ, 24);
+
+    const halfXZ = RAIN_VOLUME_XZ * 0.5;
+    const minY = Math.max(-2, cameraPos.y - 8);
+
+    for (let i = 0; i < activeDrops; i++) {
+      const idx = i * 3;
+      const speed = this.rainSpeeds[i] ?? 26;
+
+      let ox = (this.rainOffsets[idx] ?? 0) + windX * frameDt;
+      let oy = (this.rainOffsets[idx + 1] ?? 0) - speed * frameDt;
+      let oz = (this.rainOffsets[idx + 2] ?? 0) + windZ * frameDt;
+
+      if (oy < 0) oy += RAIN_VOLUME_Y;
+      if (ox > halfXZ) ox -= RAIN_VOLUME_XZ;
+      else if (ox < -halfXZ) ox += RAIN_VOLUME_XZ;
+      if (oz > halfXZ) oz -= RAIN_VOLUME_XZ;
+      else if (oz < -halfXZ) oz += RAIN_VOLUME_XZ;
+
+      this.rainOffsets[idx] = ox;
+      this.rainOffsets[idx + 1] = oy;
+      this.rainOffsets[idx + 2] = oz;
+
+      this.rainDummy.position.set(cameraPos.x + ox, minY + oy, cameraPos.z + oz);
+      this.rainDummy.rotation.set(slantX, 0, slantZ);
+      this.rainDummy.updateMatrix();
+      this.rainMesh.setMatrixAt(i, this.rainDummy.matrix);
+    }
+
+    this.rainMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private updateWetAsphaltMaterials(): void {
+    const wet = this.currentRoadWetness;
+    for (const [mat, base] of this.wetMaterials) {
+      if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+      mat.roughness = lerp(base.roughness, 0.11, wet);
+      mat.metalness = lerp(base.metalness, Math.max(base.metalness, 0.24), wet);
+      mat.envMapIntensity = lerp(base.envMapIntensity, 2.75, wet);
+      if (mat instanceof THREE.MeshPhysicalMaterial) {
+        mat.clearcoat = lerp(base.clearcoat, 0.92, wet);
+        mat.clearcoatRoughness = lerp(base.clearcoatRoughness, 0.05, wet);
+      }
+    }
+  }
+
+  private updateNeonSigns(elapsedSeconds: number): void {
+    const baseBoost = 1.15 + this.timeOfDayState.neonIntensity * 1.45;
+    for (const entry of this.neonSigns.values()) {
+      const { descriptor, material, pointLight } = entry;
+      let patternFactor = 1.0;
+
+      if (descriptor.flickerPattern === 'pulse') {
+        patternFactor = 0.72 + 0.28 * Math.sin(elapsedSeconds * 3.2 + descriptor.position.x * 0.1);
+      } else if (descriptor.flickerPattern === 'broken_buzz') {
+        const buzz = Math.sin(elapsedSeconds * 37.0 + descriptor.position.z) * Math.sin(elapsedSeconds * 13.0);
+        patternFactor = buzz > 0.68 ? 0.18 : 1.0;
+      }
+
+      const intensity = Math.max(1.1, descriptor.emissiveStrength * baseBoost * patternFactor);
+      material.emissiveIntensity = intensity;
+      if (pointLight) {
+        pointLight.intensity = descriptor.emissiveStrength * this.timeOfDayState.neonIntensity * 1.6 * patternFactor;
+      }
+    }
+  }
+
+  public dispose(): void {
+    for (const signId of [...this.neonSigns.keys()]) {
+      this.unregisterNeonSign(signId);
+    }
+    for (const lightId of [...this.dynamicLights.keys()]) {
+      this.removeDynamicLight(lightId);
+    }
+
+    this.rainMesh.geometry.dispose();
+    this.rainMaterial.dispose();
+    this.skyMesh.geometry.dispose();
+    if (Array.isArray(this.skyMesh.material)) {
+      for (const m of this.skyMesh.material) m.dispose();
+    } else {
+      this.skyMesh.material.dispose();
+    }
+
+    this.sunLight.dispose();
+    this.lightningLight.dispose();
+    this.hemiLight.dispose();
+    this.ambientLight.dispose();
+    this.wetMaterials.clear();
+  }
+}

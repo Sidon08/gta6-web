@@ -1,0 +1,183 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import type { AssetId, MissionId } from '../core/contracts/index.js';
+import { GameRuntime } from '../main.js';
+
+describe('Project Leonida Full Integration', () => {
+  let runtime: GameRuntime | null = null;
+
+  afterEach(() => {
+    runtime?.dispose();
+    runtime = null;
+  });
+
+  it('boots cleanly in headless mode, computes A* GPS routes, and handles input controls', async () => {
+    runtime = new GameRuntime({
+      preferWebGPU: false,
+      preferWorkers: false,
+      initialQuality: 'medium',
+    });
+    await runtime.init();
+
+    expect(runtime.physics.isWorkerReady).toBe(true);
+    expect(runtime.worldSystem.activeChunkCount).toBeGreaterThan(0);
+    expect(runtime.ai.activeTrafficCount).toBeGreaterThan(0);
+    expect(runtime.ai.activePedestrianCount).toBeGreaterThan(0);
+
+    // Step initial frames
+    for (let i = 0; i < 10; i++) {
+      runtime.stepFrame(1 / 60);
+    }
+
+    // A* GPS routing from Vice Strip to Downtown Island across Causeway Bridge
+    const route = runtime.ai.roadGraph.findPathAStar(
+      { x: 260, y: 1, z: 0 },
+      { x: -300, y: 1, z: -80 }
+    );
+    expect(route.length).toBeGreaterThanOrEqual(3);
+
+    // Input hotkeys: Weapon Wheel (Tab), Radio (R), Pause Map (M), Telemetry (F3), Weather (8)
+    runtime.handleKeyDown({ code: 'Tab', key: 'Tab' });
+    expect(runtime.ui.activeScreen).toBe('weapon_wheel');
+    runtime.handleKeyDown({ code: 'Tab', key: 'Tab' });
+    expect(runtime.ui.activeScreen).toBe('hud');
+
+    runtime.handleKeyDown({ code: 'KeyM', key: 'm' });
+    expect(runtime.ui.activeScreen).toBe('pause_map');
+    runtime.handleKeyDown({ code: 'Escape', key: 'Escape' });
+    expect(runtime.ui.activeScreen).toBe('hud');
+
+    runtime.handleKeyDown({ code: 'KeyR', key: 'r' });
+    expect(runtime.ui.activeScreen).toBe('radio_wheel');
+    runtime.handleKeyDown({ code: 'KeyR', key: 'r' });
+    expect(runtime.ui.activeScreen).toBe('hud');
+
+    runtime.handleKeyDown({ code: 'F3', key: 'F3' });
+    runtime.handleKeyDown({ code: 'Digit8', key: '8' });
+    runtime.stepFrame(1 / 60);
+    expect(runtime.renderEngine.weather.target).toBe('storm_rain');
+
+    // Movement input (WASD + Space) advances simulation without errors
+    runtime.handleKeyDown({ code: 'KeyW', key: 'w' });
+    runtime.handleKeyDown({ code: 'ShiftLeft', key: 'Shift' });
+    for (let i = 0; i < 30; i++) {
+      runtime.stepFrame(1 / 60);
+    }
+    runtime.handleKeyUp({ code: 'KeyW' });
+    runtime.handleKeyUp({ code: 'ShiftLeft' });
+  });
+
+  it('escalates Wanted 1-5 stars with police cones and helicopter at 5 stars', async () => {
+    runtime = new GameRuntime({ preferWebGPU: false, preferWorkers: false });
+    await runtime.init();
+
+    const wantedEvents: number[] = [];
+    runtime.eventBus.on('wanted:changed', (p) => {
+      wantedEvents.push(p.currentLevel);
+    });
+
+    for (let level = 1; level <= 5; level++) {
+      runtime.handleKeyDown({ code: `Digit${level}`, key: String(level) });
+      runtime.stepFixed(1 / 60);
+      const state = runtime.ai.getWantedState();
+      expect(state.level).toBe(level);
+      expect(state.activeUnitsCount).toBeGreaterThan(0);
+      if (level === 5) {
+        expect(state.helicopterActive).toBe(true);
+      }
+    }
+
+    expect(runtime.ai.getPoliceVisionCones().length).toBeGreaterThan(0);
+    expect(wantedEvents).toContain(5);
+
+    runtime.handleKeyDown({ code: 'Digit0', key: '0' });
+    runtime.stepFixed(1 / 60);
+    expect(runtime.ai.getWantedState().level).toBe(0);
+  });
+
+  it('supports Dual Protagonist switch, weapon/trunk transfer, and missions', async () => {
+    runtime = new GameRuntime({ preferWebGPU: false, preferWorkers: false });
+    await runtime.init();
+
+    expect(runtime.gameplay.activeProtagonistId).toBe('lucia');
+
+    // Trunk stash transfer while Lucia is standing right behind her vehicle
+    expect(runtime.gameplay.isNearPersonalVehicleTrunk()).toBe(true);
+    expect(runtime.gameplay.transferWeaponToTrunk('rifle_carbine')).toBe(true);
+    expect(
+      runtime.gameplay.getInventory('lucia').trunkStash.some((s) => s.weaponId === 'rifle_carbine')
+    ).toBe(true);
+
+    expect(runtime.gameplay.retrieveWeaponFromTrunk('shotgun_pump')).toBe(true);
+    expect(
+      runtime.gameplay.getInventory('lucia').slots.some((s) => s.weaponId === 'shotgun_pump')
+    ).toBe(true);
+
+    // Weapon firing reports gunshot & consumes ammo
+    const lucia = runtime.gameplay.getActiveProtagonist();
+    const beforeAmmo =
+      runtime.gameplay.getInventory('lucia').slots.find((s) => s.weaponId === 'pistol_vice9')
+        ?.ammoInMag ?? 0;
+    const fired = runtime.gameplay.fireActiveWeapon(
+      { x: lucia.position.x, y: lucia.position.y + 1.4, z: lucia.position.z },
+      { x: 0, y: 0, z: 1 }
+    );
+    expect(fired).toBe(true);
+    const afterAmmo =
+      runtime.gameplay.getInventory('lucia').slots.find((s) => s.weaponId === 'pistol_vice9')
+        ?.ammoInMag ?? 0;
+    expect(afterAmmo).toBe(beforeAmmo - 1);
+
+    // Start a Vice Strip mission
+    const available = runtime.gameplay.getAvailableMissions();
+    expect(available.length).toBeGreaterThanOrEqual(3);
+    const firstMission = available[0]!;
+    expect(runtime.gameplay.startMission(firstMission.missionId as MissionId)).toBe(true);
+    expect(runtime.gameplay.getActiveMission()?.missionId).toBe(firstMission.missionId);
+
+    // Switch Protagonist Lucia <-> Jason (step render loop to advance 1.8s aerial camera transition)
+    const switchEvents: string[] = [];
+    runtime.eventBus.on('protagonist:switched', (p) => {
+      switchEvents.push(`${p.from}->${p.to}`);
+    });
+    const switchPromise = runtime.gameplay.switchProtagonist('jason');
+    for (let i = 0; i < 120; i++) {
+      runtime.stepFrame(1 / 60);
+    }
+    const switched = await switchPromise;
+    expect(switched).toBe(true);
+    expect(runtime.gameplay.activeProtagonistId).toBe('jason');
+    runtime.eventBus.flush();
+    expect(switchEvents).toContain('lucia->jason');
+  });
+
+  it('streams and evicts Quadtree chunks beyond 900m and resolves procedural fallback assets', async () => {
+    runtime = new GameRuntime({ preferWebGPU: false, preferWorkers: false });
+    await runtime.init();
+
+    // Anchor at Vice Strip / Ocean Beach (262, 2.2, 0)
+    const eastChunks = runtime.worldSystem.getLoadedChunks().map((c) => c.key);
+    expect(eastChunks.length).toBeGreaterThan(0);
+
+    // Move anchor far West to (-700, 2.2, -700) -> chunks at (+700, +700) are > 900m away and evicted
+    runtime.worldSystem.updateStreamingAnchor({ x: -700, y: 2.2, z: -700 }, { x: -1, y: 0 });
+    const westChunks = runtime.worldSystem.getLoadedChunks();
+    expect(westChunks.length).toBeGreaterThan(0);
+    // All loaded chunks must have center distance within LOD2 radius + chunk diagonal
+    for (const chunk of westChunks) {
+      const cx = (chunk.bounds.min.x + chunk.bounds.max.x) * 0.5;
+      const cz = (chunk.bounds.min.z + chunk.bounds.max.z) * 0.5;
+      expect(Math.hypot(cx - -700, cz - -700)).toBeLessThanOrEqual(980);
+    }
+
+    // AssetRegistry procedural fallback for vehicle & texture
+    const res = await runtime.worldSystem.assetRegistry.getOrCreate('vehicle_supercar' as AssetId);
+    expect(res.isProceduralFallback).toBe(true);
+    expect(res.source).toBe('procedural_fallback');
+    expect(res.asset).toBeDefined();
+
+    // Ocean & ground height queries
+    expect(runtime.worldSystem.getDistrictAt(500, 0)).toBe('atlantic_ocean');
+    expect(runtime.worldSystem.getWaterDepthAt(500, 0)).toBeGreaterThan(0);
+    expect(runtime.worldSystem.getDistrictAt(220, 0)).toBe('vice_strip');
+  });
+});

@@ -1,0 +1,14 @@
+services:
+  gta6-web:
+    build: .
+    container_name: gta6-web
+    restart: unless-stopped
+    # No host ports exposed: Caddy reverse-proxies gta6-web:80 over proxy-net
+    volumes:
+      - /opt/gta6/assets:/usr/share/nginx/html/assets:ro
+    networks:
+      - proxy-net
+
+networks:
+  proxy-net:
+    external: true

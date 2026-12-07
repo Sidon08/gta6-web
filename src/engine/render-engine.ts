@@ -1,0 +1,545 @@
+import * as THREE from 'three';
+import type {
+  CameraState,
+  CameraTransitionRequest,
+  DynamicLightDescriptor,
+  EntityId,
+  GraphicsSettings,
+  IRenderEngine,
+  NeonSignDescriptor,
+  OceanSurfaceSample,
+  Quat,
+  RendererBackend,
+  RenderEngineConfig,
+  TimeOfDayState,
+  Vec3,
+  WeatherState,
+  WeatherType,
+} from '../core/contracts/index.js';
+import { AtmosphereController } from './atmosphere.js';
+import { CameraController } from './camera-controller.js';
+import {
+  createOceanMeshController,
+  evaluateGerstnerOcean,
+  type OceanMeshController,
+  type OceanUniformState,
+} from './gerstner-ocean.js';
+import {
+  createWebGLPostProcessing,
+  createWebGPUPostProcessing,
+  type PostProcessingPipeline,
+} from './post-processing.js';
+
+interface GenericRendererLike {
+  domElement: HTMLCanvasElement;
+  toneMapping: THREE.ToneMapping;
+  toneMappingExposure: number;
+  shadowMap: {
+    enabled: boolean;
+    type?: unknown;
+  };
+  info: {
+    render: {
+      calls?: number;
+      drawCalls?: number;
+      triangles: number;
+    };
+  };
+  setPixelRatio(value: number): void;
+  setSize(width: number, height: number, updateStyle?: boolean): void;
+  render(scene: THREE.Scene, camera: THREE.Camera): void;
+  dispose(): void;
+}
+
+export class RenderEngine implements IRenderEngine {
+  public readonly name = 'RenderEngine';
+
+  private readonly config: RenderEngineConfig;
+  private readonly scene: THREE.Scene;
+  private readonly cameraController: CameraController;
+  private atmosphere: AtmosphereController;
+  private oceanController: OceanMeshController | null = null;
+  private postProcessing: PostProcessingPipeline | null = null;
+
+  private renderer: GenericRendererLike | null = null;
+  private webglRenderer: THREE.WebGLRenderer | null = null;
+  private pmremGenerator: THREE.PMREMGenerator | null = null;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private envScene: THREE.Scene | null = null;
+  private envSkyMesh: THREE.Mesh | null = null;
+  private lastEnvUpdateHour = -999;
+
+  private _backend: RendererBackend = 'webgl2';
+  private _isHeadless = false;
+  private _drawCallsLastFrame = 0;
+  private _trianglesLastFrame = 0;
+  private _elapsedSeconds = 0;
+  private _viewportWidth = 1280;
+  private _viewportHeight = 720;
+  private _devicePixelRatio = 1;
+  private _graphicsSettings: GraphicsSettings;
+  private _initialized = false;
+
+  private readonly entityMeshes = new Map<EntityId, THREE.Object3D>();
+  private readonly oceanUniformState: OceanUniformState = {
+    timeSeconds: 0,
+    waveAmplitudeScale: 1,
+    sunDirection: new THREE.Vector3(0.4, 0.8, 0.3),
+    sunColor: new THREE.Color(0xfff5e4),
+    skyColor: new THREE.Color(0x00b4d8),
+    horizonColor: new THREE.Color(0x90e0ef),
+    deepColor: new THREE.Color(0x034066),
+    shallowColor: new THREE.Color(0x14c9cb),
+    fogColor: new THREE.Color(0x84d9e8),
+    fogDensity: 0.00042,
+  };
+
+  constructor(config: RenderEngineConfig) {
+    this.config = config;
+    this._graphicsSettings = { ...config.initialQuality };
+
+    const width = config.canvas?.width || (typeof window !== 'undefined' ? window.innerWidth : 1280);
+    const height = config.canvas?.height || (typeof window !== 'undefined' ? window.innerHeight : 720);
+    this._viewportWidth = Math.max(1, width);
+    this._viewportHeight = Math.max(1, height);
+    this._devicePixelRatio = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+
+    this.scene = new THREE.Scene();
+    this.cameraController = new CameraController(this._viewportWidth / this._viewportHeight);
+    this.atmosphere = new AtmosphereController(
+      this.scene,
+      false,
+      config.initialTimeHour,
+      config.initialWeather
+    );
+  }
+
+  public get backend(): RendererBackend {
+    return this._backend;
+  }
+
+  public get drawCallsLastFrame(): number {
+    return this._drawCallsLastFrame;
+  }
+
+  public get trianglesLastFrame(): number {
+    return this._trianglesLastFrame;
+  }
+
+  public get timeOfDay(): TimeOfDayState {
+    return this.atmosphere.getTimeOfDay();
+  }
+
+  public get weather(): WeatherState {
+    return this.atmosphere.getWeather();
+  }
+
+  public isHeadlessMode(): boolean {
+    return this._isHeadless;
+  }
+
+  public getScene(): THREE.Scene {
+    return this.scene;
+  }
+
+  public getCamera(): THREE.PerspectiveCamera {
+    return this.cameraController.camera;
+  }
+
+  public async init(): Promise<void> {
+    if (this._initialized) return;
+
+    const canvas = this.config.canvas;
+    let initializedWebGPU = false;
+
+    if (this.config.preferWebGPU && this.canAttemptWebGPU(canvas)) {
+      initializedWebGPU = await this.tryInitWebGPU(canvas);
+    }
+
+    if (!initializedWebGPU) {
+      this.initWebGLOrHeadless(canvas);
+    }
+
+    // Re-create atmosphere if WebGPU mode requires vertex-colored sky dome
+    if (this._backend === 'webgpu') {
+      const currentHour = this.atmosphere.getTimeOfDay().hour;
+      const currentScale = this.atmosphere.getTimeOfDay().timeScale;
+      const currentWeather = this.atmosphere.getWeather().target;
+      this.atmosphere.dispose();
+      this.atmosphere = new AtmosphereController(this.scene, true, currentHour, currentWeather);
+      this.atmosphere.setTimeOfDay(currentHour, currentScale);
+    }
+
+    this.atmosphere.setShadowMapSize(
+      this._graphicsSettings.shadowMapSize,
+      this._graphicsSettings.shadowsEnabled
+    );
+
+    this.oceanController = await createOceanMeshController(this._backend === 'webgpu');
+    this.scene.add(this.oceanController.mesh);
+
+    this.setupEnvironmentReflection();
+    this.applyGraphicsSettings(this._graphicsSettings);
+    this._initialized = true;
+  }
+
+  private canAttemptWebGPU(canvas: HTMLCanvasElement | undefined | null): boolean {
+    if (!canvas) return false;
+    if (typeof navigator === 'undefined') return false;
+    const navWithGpu = navigator as Navigator & { gpu?: { requestAdapter?: () => Promise<unknown> } };
+    return Boolean(navWithGpu.gpu && typeof navWithGpu.gpu.requestAdapter === 'function');
+  }
+
+  private async tryInitWebGPU(canvas: HTMLCanvasElement): Promise<boolean> {
+    try {
+      const navWithGpu = navigator as Navigator & { gpu: { requestAdapter: () => Promise<unknown> } };
+      const adapter = await navWithGpu.gpu.requestAdapter();
+      if (!adapter) {
+        return false;
+      }
+
+      const webgpuMod = await import('three/webgpu');
+      const gpuRenderer = new webgpuMod.WebGPURenderer({
+        canvas,
+        antialias: this._graphicsSettings.quality !== 'low',
+        powerPreference: 'high-performance',
+      });
+      await gpuRenderer.init();
+
+      gpuRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+      gpuRenderer.toneMappingExposure = 1.05;
+      gpuRenderer.shadowMap.enabled = this._graphicsSettings.shadowsEnabled;
+      const effectiveDpr = this.computeEffectivePixelRatio();
+      gpuRenderer.setPixelRatio(effectiveDpr);
+      gpuRenderer.setSize(this._viewportWidth, this._viewportHeight, false);
+
+      this.renderer = gpuRenderer as unknown as GenericRendererLike;
+      this._backend = 'webgpu';
+      this._isHeadless = false;
+
+      this.postProcessing = await createWebGPUPostProcessing(
+        gpuRenderer,
+        this.scene,
+        this.cameraController.camera,
+        this._graphicsSettings.bloomEnabled
+      );
+
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private initWebGLOrHeadless(canvas: HTMLCanvasElement | undefined | null): void {
+    this._backend = 'webgl2';
+
+    if (!canvas || typeof canvas.getContext !== 'function') {
+      this._isHeadless = true;
+      return;
+    }
+
+    let glContext: WebGL2RenderingContext | WebGLRenderingContext | null = null;
+    try {
+      glContext =
+        (canvas.getContext('webgl2', {
+          antialias: this._graphicsSettings.quality !== 'low',
+          powerPreference: 'high-performance',
+        }) as WebGL2RenderingContext | null) ??
+        (canvas.getContext('webgl') as WebGLRenderingContext | null);
+    } catch {
+      glContext = null;
+    }
+
+    if (!glContext) {
+      this._isHeadless = true;
+      return;
+    }
+
+    try {
+      const glRenderer = new THREE.WebGLRenderer({
+        canvas,
+        context: glContext,
+        antialias: this._graphicsSettings.quality !== 'low',
+        powerPreference: 'high-performance',
+      });
+
+      glRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+      glRenderer.toneMappingExposure = 1.05;
+      glRenderer.outputColorSpace = THREE.SRGBColorSpace;
+      glRenderer.shadowMap.enabled = this._graphicsSettings.shadowsEnabled;
+      glRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+      const effectiveDpr = this.computeEffectivePixelRatio();
+      glRenderer.setPixelRatio(effectiveDpr);
+      glRenderer.setSize(this._viewportWidth, this._viewportHeight, false);
+
+      this.webglRenderer = glRenderer;
+      this.renderer = glRenderer as unknown as GenericRendererLike;
+      this._isHeadless = false;
+
+      this.postProcessing = createWebGLPostProcessing(
+        glRenderer,
+        this.scene,
+        this.cameraController.camera,
+        this._viewportWidth,
+        this._viewportHeight,
+        effectiveDpr,
+        this._graphicsSettings.bloomEnabled
+      );
+    } catch {
+      this.webglRenderer = null;
+      this.renderer = null;
+      this._isHeadless = true;
+    }
+  }
+
+  private setupEnvironmentReflection(): void {
+    if (this._isHeadless || !this.webglRenderer) return;
+    try {
+      this.pmremGenerator = new THREE.PMREMGenerator(this.webglRenderer);
+      this.pmremGenerator.compileEquirectangularShader();
+
+      this.envScene = new THREE.Scene();
+      const geo = new THREE.SphereGeometry(20, 16, 12);
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x1a8fb8,
+        side: THREE.BackSide,
+      });
+      this.envSkyMesh = new THREE.Mesh(geo, mat);
+      this.envScene.add(this.envSkyMesh);
+      this.refreshEnvironmentMap(true);
+    } catch {
+      this.pmremGenerator = null;
+    }
+  }
+
+  private refreshEnvironmentMap(force = false): void {
+    if (!this.pmremGenerator || !this.envScene || !this.envSkyMesh) return;
+    const hour = this.atmosphere.getTimeOfDay().hour;
+    if (!force && Math.abs(hour - this.lastEnvUpdateHour) < 0.25) return;
+
+    this.lastEnvUpdateHour = hour;
+    const mat = this.envSkyMesh.material as THREE.MeshBasicMaterial;
+    mat.color.copy(this.atmosphere.currentHorizonColor).lerp(this.atmosphere.currentMidColor, 0.45);
+
+    const nextTarget = this.pmremGenerator.fromScene(this.envScene, 0.04);
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+    }
+    this.envRenderTarget = nextTarget;
+    this.scene.environment = nextTarget.texture;
+  }
+
+  private computeEffectivePixelRatio(): number {
+    return Math.max(0.25, this._devicePixelRatio * this._graphicsSettings.renderScale);
+  }
+
+  public resize(width: number, height: number, devicePixelRatio: number): void {
+    this._viewportWidth = Math.max(1, width);
+    this._viewportHeight = Math.max(1, height);
+    this._devicePixelRatio = Math.max(0.5, Math.min(2, devicePixelRatio));
+
+    this.cameraController.setAspect(this._viewportWidth / this._viewportHeight);
+
+    const effectiveDpr = this.computeEffectivePixelRatio();
+    if (this.renderer) {
+      this.renderer.setPixelRatio(effectiveDpr);
+      this.renderer.setSize(this._viewportWidth, this._viewportHeight, false);
+    }
+    if (this.postProcessing) {
+      this.postProcessing.resize(this._viewportWidth, this._viewportHeight, effectiveDpr);
+    }
+  }
+
+  public applyGraphicsSettings(settings: GraphicsSettings): void {
+    this._graphicsSettings = { ...settings };
+
+    this.atmosphere.setShadowMapSize(settings.shadowMapSize, settings.shadowsEnabled);
+    if (this.renderer) {
+      this.renderer.shadowMap.enabled = settings.shadowsEnabled;
+    }
+
+    const effectiveDpr = this.computeEffectivePixelRatio();
+    if (this.renderer) {
+      this.renderer.setPixelRatio(effectiveDpr);
+      this.renderer.setSize(this._viewportWidth, this._viewportHeight, false);
+    }
+    if (this.postProcessing) {
+      this.postProcessing.setBloomEnabled(settings.bloomEnabled);
+      this.postProcessing.resize(this._viewportWidth, this._viewportHeight, effectiveDpr);
+    }
+
+    const farPlane = Math.max(900, settings.drawDistanceMeters * 2.5);
+    this.cameraController.setCameraState({ far: farPlane });
+  }
+
+  public getGraphicsSettings(): GraphicsSettings {
+    return this._graphicsSettings;
+  }
+
+  public setTimeOfDay(hour: number, timeScale?: number): void {
+    this.atmosphere.setTimeOfDay(hour, timeScale);
+  }
+
+  public setWeather(weather: WeatherType, transitionSeconds?: number): void {
+    this.atmosphere.setWeather(weather, transitionSeconds);
+  }
+
+  public setCameraState(state: Partial<CameraState>): void {
+    this.cameraController.setCameraState(state);
+  }
+
+  public getCameraState(): CameraState {
+    return this.cameraController.getCameraState();
+  }
+
+  public startCameraTransition(request: CameraTransitionRequest): Promise<void> {
+    return this.cameraController.startCameraTransition(request);
+  }
+
+  public sampleOceanSurface(
+    worldX: number,
+    worldZ: number,
+    timeSeconds?: number
+  ): OceanSurfaceSample {
+    const t = timeSeconds !== undefined ? timeSeconds : this._elapsedSeconds;
+    const ampScale = 1.0 + this.atmosphere.getWeather().rainIntensity * 0.65;
+    return evaluateGerstnerOcean(worldX, worldZ, t, ampScale);
+  }
+
+  public registerEntityMesh(entityId: EntityId, meshObject: unknown): void {
+    if (!(meshObject instanceof THREE.Object3D)) return;
+    if (this.entityMeshes.has(entityId)) {
+      this.unregisterEntityMesh(entityId);
+    }
+    this.entityMeshes.set(entityId, meshObject);
+    if (meshObject.parent !== this.scene) {
+      this.scene.add(meshObject);
+    }
+    this.atmosphere.inspectObjectForWetMaterials(meshObject);
+  }
+
+  public unregisterEntityMesh(entityId: EntityId): void {
+    const obj = this.entityMeshes.get(entityId);
+    if (!obj) return;
+    if (obj.parent === this.scene) {
+      this.scene.remove(obj);
+    }
+    this.entityMeshes.delete(entityId);
+  }
+
+  public setEntityTransform(entityId: EntityId, pos: Vec3, rot: Quat): void {
+    const obj = this.entityMeshes.get(entityId);
+    if (!obj) return;
+    obj.position.set(pos.x, pos.y, pos.z);
+    obj.quaternion.set(rot.x, rot.y, rot.z, rot.w);
+  }
+
+  public registerWetSurfaceMaterial(material: THREE.Material): void {
+    this.atmosphere.registerWetSurfaceMaterial(material);
+  }
+
+  public setDynamicLight(light: DynamicLightDescriptor): void {
+    this.atmosphere.setDynamicLight(light);
+  }
+
+  public removeDynamicLight(lightId: string): void {
+    this.atmosphere.removeDynamicLight(lightId);
+  }
+
+  public registerNeonSign(sign: NeonSignDescriptor): void {
+    this.atmosphere.registerNeonSign(sign);
+  }
+
+  public unregisterNeonSign(signId: string): void {
+    this.atmosphere.unregisterNeonSign(signId);
+  }
+
+  public update(frameDt: number, alpha: number): void {
+    this.render(alpha, frameDt);
+  }
+
+  public render(_alpha: number, frameDt: number): void {
+    const dt = Math.max(0, Math.min(frameDt, 0.1));
+    this._elapsedSeconds += dt;
+
+    this.cameraController.update(dt);
+    this.atmosphere.update(dt, this._elapsedSeconds, this.cameraController.camera.position);
+
+    if (this.oceanController) {
+      this.oceanUniformState.timeSeconds = this._elapsedSeconds;
+      this.oceanUniformState.waveAmplitudeScale =
+        1.0 + this.atmosphere.getWeather().rainIntensity * 0.65;
+      this.oceanUniformState.sunDirection.copy(this.atmosphere.sunDirection);
+      this.oceanUniformState.sunColor.copy(this.atmosphere.currentSunColor);
+      this.oceanUniformState.skyColor.copy(this.atmosphere.currentZenithColor);
+      this.oceanUniformState.horizonColor.copy(this.atmosphere.currentHorizonColor);
+      this.oceanUniformState.deepColor.copy(this.atmosphere.currentWaterDeepColor);
+      this.oceanUniformState.shallowColor.copy(this.atmosphere.currentWaterShallowColor);
+      this.oceanUniformState.fogColor.copy(this.atmosphere.currentFogColor);
+      this.oceanUniformState.fogDensity = this.atmosphere.fog.density;
+      this.oceanController.update(this.oceanUniformState);
+    }
+
+    this.refreshEnvironmentMap(false);
+
+    if (this._isHeadless || !this.renderer) {
+      this._drawCallsLastFrame = 0;
+      this._trianglesLastFrame = 0;
+      return;
+    }
+
+    if (this.postProcessing && this._graphicsSettings.bloomEnabled) {
+      this.postProcessing.render(dt);
+    } else {
+      this.renderer.render(this.scene, this.cameraController.camera);
+    }
+
+    const renderInfo = this.renderer.info.render;
+    this._drawCallsLastFrame = renderInfo.drawCalls ?? renderInfo.calls ?? 0;
+    this._trianglesLastFrame = renderInfo.triangles ?? 0;
+  }
+
+  public dispose(): void {
+    this.cameraController.dispose();
+    this.atmosphere.dispose();
+
+    if (this.oceanController) {
+      this.scene.remove(this.oceanController.mesh);
+      this.oceanController.dispose();
+      this.oceanController = null;
+    }
+
+    for (const entityId of [...this.entityMeshes.keys()]) {
+      this.unregisterEntityMesh(entityId);
+    }
+
+    if (this.postProcessing) {
+      this.postProcessing.dispose();
+      this.postProcessing = null;
+    }
+
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+      this.envRenderTarget = null;
+    }
+    if (this.envSkyMesh) {
+      this.envSkyMesh.geometry.dispose();
+      if (!Array.isArray(this.envSkyMesh.material)) {
+        this.envSkyMesh.material.dispose();
+      }
+      this.envSkyMesh = null;
+    }
+    if (this.pmremGenerator) {
+      this.pmremGenerator.dispose();
+      this.pmremGenerator = null;
+    }
+
+    if (this.renderer) {
+      this.renderer.dispose();
+      this.renderer = null;
+      this.webglRenderer = null;
+    }
+    this._initialized = false;
+  }
+}

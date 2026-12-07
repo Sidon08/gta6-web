@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "description": "Drop-in AAA asset manifest for Project Leonida (Vice City / Ocean Beach). Procedural factories serve as instant zero-latency fallbacks when external assets are absent.",
+  "assets": [
+    {
+      "id": "vehicle_vice_supercar",
+      "kind": "mesh_glb",
+      "url": "/assets/models/vehicles/vice_supercar.glb",
+      "version": 1,
+      "byteSize": 2457600,
+      "preloadPriority": "critical",
+      "fallbackFactoryId": "procedural:vehicle:supercar"
+    },
+    {
+      "id": "vehicle_muscle_coupe",
+      "kind": "mesh_glb",
+      "url": "/assets/models/vehicles/muscle_coupe.glb",
+      "version": 1,
+      "byteSize": 2129920,
+      "preloadPriority": "critical",
+      "fallbackFactoryId": "procedural:vehicle:muscle"
+    },
+    {
+      "id": "vehicle_police_cruiser",
+      "kind": "mesh_glb",
+      "url": "/assets/models/vehicles/police_cruiser.glb",
+      "version": 1,
+      "byteSize": 1966080,
+      "preloadPriority": "high",
+      "fallbackFactoryId": "procedural:vehicle:police_cruiser"
+    },
+    {
+      "id": "character_lucia",
+      "kind": "mesh_glb",
+      "url": "/assets/models/characters/lucia.glb",
+      "version": 1,
+      "byteSize": 1843200,
+      "preloadPriority": "critical",
+      "fallbackFactoryId": "procedural:character:lucia"
+    },
+    {
+      "id": "character_jason",
+      "kind": "mesh_glb",
+      "url": "/assets/models/characters/jason.glb",
+      "version": 1,
+      "byteSize": 1843200,
+      "preloadPriority": "critical",
+      "fallbackFactoryId": "procedural:character:jason"
+    },
+    {
+      "id": "tex_asphalt_wet_albedo",
+      "kind": "texture_ktx2",
+      "url": "/assets/textures/asphalt_wet_albedo.ktx2",
+      "version": 1,
+      "byteSize": 1048576,
+      "preloadPriority": "critical",
+      "fallbackFactoryId": "procedural:texture:asphalt"
+    },
+    {
+      "id": "tex_artdeco_facade_atlas",
+      "kind": "texture_ktx2",
+      "url": "/assets/textures/artdeco_facade_atlas.ktx2",
+      "version": 1,
+      "byteSize": 2097152,
+      "preloadPriority": "high",
+      "fallbackFactoryId": "procedural:texture:artdeco_facade"
+    },
+    {
+      "id": "audio_radio_vice_synthwave_01",
+      "kind": "audio_ogg",
+      "url": "/assets/audio/radio/vice_synthwave_01.ogg",
+      "version": 1,
+      "byteSize": 5242880,
+      "preloadPriority": "lazy",
+      "fallbackFactoryId": "procedural:audio:vice_synthwave"
+    },
+    {
+      "id": "audio_radio_leonida_hiphop_01",
+      "kind": "audio_ogg",
+      "url": "/assets/audio/radio/leonida_hiphop_01.ogg",
+      "version": 1,
+      "byteSize": 5242880,
+      "preloadPriority": "lazy",
+      "fallbackFactoryId": "procedural:audio:leonida_hiphop"
+    },
+    {
+      "id": "audio_radio_ocean_reggaeton_01",
+      "kind": "audio_ogg",
+      "url": "/assets/audio/radio/ocean_reggaeton_01.ogg",
+      "version": 1,
+      "byteSize": 5242880,
+      "preloadPriority": "lazy",
+      "fallbackFactoryId": "procedural:audio:ocean_reggaeton"
+    }
+  ]
+}
