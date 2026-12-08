@@ -672,27 +672,32 @@ export class QuadtreeChunkStreamer {
 
   /** Applies worker or synchronous chunk buffers to a pooled terrain mesh & registers physics collider. */
   applyTerrainBuffers(entry: ChunkRuntimeEntry, payload: ChunkGenerateResponsePayload): void {
-    let mesh = entry.terrainMesh;
-    if (!mesh) {
-      const pooled = this.terrainMeshPool.pop();
-      if (pooled) {
-        mesh = pooled;
-        mesh.visible = true;
-      } else {
-        mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.sharedTerrainMaterial);
-        mesh.receiveShadow = true;
-        this.rootGroup.add(mesh);
-      }
-      entry.terrainMesh = mesh;
-    }
-
-    const geo = mesh.geometry;
+    const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(payload.positions, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(payload.normals, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(payload.uvs, 2));
     geo.setAttribute('color', new THREE.BufferAttribute(payload.colors, 3));
     geo.setIndex(new THREE.BufferAttribute(payload.indices, 1));
     geo.computeBoundingSphere();
+
+    let mesh = entry.terrainMesh;
+    if (!mesh) {
+      const pooled = this.terrainMeshPool.pop();
+      if (pooled) {
+        mesh = pooled;
+        mesh.geometry.dispose();
+        mesh.geometry = geo;
+        mesh.visible = true;
+      } else {
+        mesh = new THREE.Mesh(geo, this.sharedTerrainMaterial);
+        mesh.receiveShadow = true;
+        this.rootGroup.add(mesh);
+      }
+      entry.terrainMesh = mesh;
+    } else {
+      mesh.geometry.dispose();
+      mesh.geometry = geo;
+    }
 
     if (this.physics && payload.lod <= 1) {
       const material =
