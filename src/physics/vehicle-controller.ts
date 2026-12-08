@@ -453,7 +453,7 @@ export class RaycastVehicleController {
         brakeForce,
         frontGrip,
         rearGrip,
-        forwardSpeedMs
+        heightWater
       );
     } else {
       this.stepDeterministicVehicle(
@@ -468,9 +468,9 @@ export class RaycastVehicleController {
 
     if (heightWater !== undefined) {
       const groundY = heightWater.getGroundHeight(this.pos.x, this.pos.z);
-      const minVehicleY = groundY + this.spec.halfExtents.y + 0.12;
+      const minVehicleY = groundY + this.spec.halfExtents.y + 0.01;
       if (this.pos.y < minVehicleY) {
-        this.pos.y = groundY + this.spec.halfExtents.y + 0.28;
+        this.pos.y = groundY + this.spec.halfExtents.y + 0.05;
         if (this.linvel.y < 0) {
           this.linvel.y = 0;
         }
@@ -526,7 +526,7 @@ export class RaycastVehicleController {
     brakeForce: number,
     frontGrip: number,
     rearGrip: number,
-    _forwardSpeedMs: number
+    heightWater?: HeightWaterLookup
   ): void {
     const controller = this.rapierController!;
     const body = this.rapierBody!;
@@ -568,9 +568,11 @@ export class RaycastVehicleController {
     );
 
     // Refresh wheel telemetry from Rapier
+    let anyRapierContact = false;
     for (let i = 0; i < 4; i++) {
       const wheel = this.spec.wheels[i];
       const inContact = controller.wheelIsInContact(i);
+      if (inContact) anyRapierContact = true;
       this.wheelContacts[i] = inContact;
       if (wheel && inContact) {
         const len = controller.wheelSuspensionLength(i) ?? wheel.suspensionRestLength;
@@ -587,6 +589,7 @@ export class RaycastVehicleController {
     const t = body.translation();
     const r = body.rotation();
     const v = body.linvel();
+    const w = body.angvel();
     this.pos.x = t.x;
     this.pos.y = t.y;
     this.pos.z = t.z;
@@ -597,6 +600,74 @@ export class RaycastVehicleController {
     this.linvel.x = v.x;
     this.linvel.y = v.y;
     this.linvel.z = v.z;
+    this.angvel.x = w.x;
+    this.angvel.y = w.y;
+    this.angvel.z = w.z;
+
+    // Heightfield-ground drive/steer/suspension fallback when chunk trimesh colliders
+    // are not yet present under the wheels (e.g. during streaming or across chunk seams)
+    if (!anyRapierContact && heightWater !== undefined) {
+      const groundY = heightWater.getGroundHeight(this.pos.x, this.pos.z);
+      if (this.pos.y <= groundY + 1.1) {
+        const w0 = this.spec.wheels[0];
+        const rideHeight = Math.max(
+          this.spec.halfExtents.y + 0.14,
+          -w0.localAnchor.y + w0.suspensionRestLength * 0.72 + w0.radiusMeters
+        );
+        const targetY = groundY + rideHeight;
+
+        rotateVec3ByQuat({ x: 0, y: 0, z: 1 }, this.rot, this.scratchForward);
+        rotateVec3ByQuat({ x: -1, y: 0, z: 0 }, this.rot, this.scratchRight);
+        rotateVec3ByInvQuat(this.linvel, this.rot, this.scratchLocalVel);
+
+        let forwardV = this.scratchLocalVel.z;
+        let lateralV = this.scratchLocalVel.x;
+        const invMass = 1 / this.spec.massKg;
+        const drivenWheels = this.spec.wheels.reduce((acc, wh) => acc + (wh.isDriven ? 1 : 0), 0) || 2;
+        const driveAccel = forcePerDrivenWheel * drivenWheels * invMass;
+        forwardV += driveAccel * dt;
+
+        const brakeDecel = (brakeForce * invMass + (this.input.handbrake ? 8.5 : 0)) * dt;
+        if (Math.abs(forwardV) <= brakeDecel) {
+          forwardV = 0;
+        } else {
+          forwardV -= Math.sign(forwardV) * brakeDecel;
+        }
+        forwardV *= Math.max(0, 1 - 0.14 * dt);
+
+        const avgGrip = (frontGrip + rearGrip) * 0.5;
+        lateralV *= Math.exp(-avgGrip * (this.input.handbrake ? 2.4 : 6.2) * dt);
+
+        const wheelbase = Math.max(
+          Math.abs(this.spec.wheels[0].localAnchor.z - this.spec.wheels[2].localAnchor.z),
+          2.0
+        );
+        const driftYawBoost = this.input.handbrake ? 1.38 : 1.0;
+        const yawRate =
+          (forwardV / wheelbase) * Math.tan(this.currentSteerAngleRad) * driftYawBoost;
+
+        this.linvel.x = this.scratchForward.x * forwardV + this.scratchRight.x * -lateralV;
+        this.linvel.z = this.scratchForward.z * forwardV + this.scratchRight.z * -lateralV;
+
+        if (this.pos.y <= targetY) {
+          this.pos.y = targetY;
+          this.linvel.y = Math.max(0, this.linvel.y);
+          body.setTranslation(this.pos, true);
+        } else {
+          // Smooth spring damping toward target ride height
+          this.linvel.y = lerp(this.linvel.y, (targetY - this.pos.y) * 10, clamp(dt * 12, 0, 1));
+        }
+
+        body.setLinvel(this.linvel, true);
+        body.setAngvel({ x: this.angvel.x * 0.5, y: yawRate, z: this.angvel.z * 0.5 }, true);
+
+        const baseComp = clamp(1 - (this.pos.y - groundY - this.spec.halfExtents.y) / 0.6, 0.25, 0.85);
+        for (let i = 0; i < 4; i++) {
+          this.wheelContacts[i] = true;
+          this.wheelCompressions[i] = baseComp;
+        }
+      }
+    }
   }
 
   private stepDeterministicVehicle(

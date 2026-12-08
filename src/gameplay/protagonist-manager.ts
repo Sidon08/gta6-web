@@ -62,10 +62,10 @@ const IDENTITY_QUAT: Quat = { x: 0, y: 0, z: 0, w: 1 };
 const ZERO_VEC3: Vec3 = { x: 0, y: 0, z: 0 };
 
 const LUCIA_SPAWN: Vec3 = { x: 262, y: 3.1, z: 22 };
-const LUCIA_VEHICLE_SPAWN: Vec3 = { x: 262, y: 2.9, z: 18.4 };
+const LUCIA_VEHICLE_SPAWN: Vec3 = { x: 262, y: 2.75, z: 18.4 };
 
 const JASON_SPAWN: Vec3 = { x: -240, y: 3.1, z: -65 };
-const JASON_VEHICLE_SPAWN: Vec3 = { x: -240, y: 2.9, z: -68.6 };
+const JASON_VEHICLE_SPAWN: Vec3 = { x: -240, y: 2.75, z: -68.6 };
 
 const VEHICLE_ENTER_RADIUS_METERS = 5.0;
 const SWITCH_TRANSITION_DURATION_SEC = 1.8;
@@ -79,45 +79,45 @@ function createWheelTuple(
   return [
     {
       index: 0,
-      localAnchor: { x: -trackHalfWidth, y: 0.32, z: wheelbaseHalf },
+      localAnchor: { x: -trackHalfWidth, y: -0.15, z: wheelbaseHalf },
       radiusMeters,
-      suspensionRestLength: 0.34,
-      suspensionStiffness: 38,
-      suspensionDamping: 4.6,
-      maxSuspensionTravel: 0.25,
+      suspensionRestLength: 0.3,
+      suspensionStiffness: 46,
+      suspensionDamping: 4.8,
+      maxSuspensionTravel: 0.24,
       isSteerable: true,
       isDriven: false,
     },
     {
       index: 1,
-      localAnchor: { x: trackHalfWidth, y: 0.32, z: wheelbaseHalf },
+      localAnchor: { x: trackHalfWidth, y: -0.15, z: wheelbaseHalf },
       radiusMeters,
-      suspensionRestLength: 0.34,
-      suspensionStiffness: 38,
-      suspensionDamping: 4.6,
-      maxSuspensionTravel: 0.25,
+      suspensionRestLength: 0.3,
+      suspensionStiffness: 46,
+      suspensionDamping: 4.8,
+      maxSuspensionTravel: 0.24,
       isSteerable: true,
       isDriven: false,
     },
     {
       index: 2,
-      localAnchor: { x: -trackHalfWidth, y: 0.32, z: -wheelbaseHalf },
+      localAnchor: { x: -trackHalfWidth, y: -0.15, z: -wheelbaseHalf },
       radiusMeters,
-      suspensionRestLength: 0.34,
-      suspensionStiffness: 40,
+      suspensionRestLength: 0.3,
+      suspensionStiffness: 46,
       suspensionDamping: 4.8,
-      maxSuspensionTravel: 0.25,
+      maxSuspensionTravel: 0.24,
       isSteerable: false,
       isDriven: true,
     },
     {
       index: 3,
-      localAnchor: { x: trackHalfWidth, y: 0.32, z: -wheelbaseHalf },
+      localAnchor: { x: trackHalfWidth, y: -0.15, z: -wheelbaseHalf },
       radiusMeters,
-      suspensionRestLength: 0.34,
-      suspensionStiffness: 40,
+      suspensionRestLength: 0.3,
+      suspensionStiffness: 46,
       suspensionDamping: 4.8,
-      maxSuspensionTravel: 0.25,
+      maxSuspensionTravel: 0.24,
       isSteerable: false,
       isDriven: true,
     },
@@ -127,9 +127,9 @@ function createWheelTuple(
 const LUCIA_VEHICLE_SPEC: VehicleSpec = {
   vehicleClass: 'sports_classic',
   massKg: 1380,
-  halfExtents: { x: 0.96, y: 0.62, z: 2.25 },
+  halfExtents: { x: 0.94, y: 0.36, z: 2.22 },
   centerOfMassOffset: { x: 0, y: -0.22, z: -0.08 },
-  maxEngineForceN: 6800,
+  maxEngineForceN: 9800,
   maxBrakeForceN: 8200,
   maxSteerAngleRad: 0.56,
   maxSpeedKmh: 235,
@@ -142,9 +142,9 @@ const LUCIA_VEHICLE_SPEC: VehicleSpec = {
 const JASON_VEHICLE_SPEC: VehicleSpec = {
   vehicleClass: 'muscle',
   massKg: 1620,
-  halfExtents: { x: 1.02, y: 0.68, z: 2.38 },
+  halfExtents: { x: 0.98, y: 0.4, z: 2.36 },
   centerOfMassOffset: { x: 0, y: -0.2, z: 0.05 },
-  maxEngineForceN: 7400,
+  maxEngineForceN: 10800,
   maxBrakeForceN: 7800,
   maxSteerAngleRad: 0.52,
   maxSpeedKmh: 220,

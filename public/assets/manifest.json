@@ -72,7 +72,8 @@
       "version": 1,
       "byteSize": 5242880,
       "preloadPriority": "lazy",
-      "fallbackFactoryId": "procedural:audio:vice_synthwave"
+      "fallbackFactoryId": "procedural:audio:vice_synthwave",
+      "available": false
     },
     {
       "id": "audio_radio_leonida_hiphop_01",
@@ -81,7 +82,8 @@
       "version": 1,
       "byteSize": 5242880,
       "preloadPriority": "lazy",
-      "fallbackFactoryId": "procedural:audio:leonida_hiphop"
+      "fallbackFactoryId": "procedural:audio:leonida_hiphop",
+      "available": false
     },
     {
       "id": "audio_radio_ocean_reggaeton_01",
@@ -90,7 +92,8 @@
       "version": 1,
       "byteSize": 5242880,
       "preloadPriority": "lazy",
-      "fallbackFactoryId": "procedural:audio:ocean_reggaeton"
+      "fallbackFactoryId": "procedural:audio:ocean_reggaeton",
+      "available": false
     }
   ]
 }

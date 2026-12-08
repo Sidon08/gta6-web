@@ -60,6 +60,46 @@ function semitoneToHz(baseHz: number, semitones: number): number {
   return baseHz * Math.pow(2, semitones / 12);
 }
 
+let cachedManifestAudioUrlsPromise: Promise<ReadonlySet<string>> | null = null;
+
+function getManifestAudioUrls(): Promise<ReadonlySet<string>> {
+  if (cachedManifestAudioUrlsPromise) {
+    return cachedManifestAudioUrlsPromise;
+  }
+  if (typeof fetch !== 'function') {
+    cachedManifestAudioUrlsPromise = Promise.resolve(new Set<string>());
+    return cachedManifestAudioUrlsPromise;
+  }
+
+  cachedManifestAudioUrlsPromise = fetch('/assets/manifest.json')
+    .then(async (res) => {
+      if (!res.ok) return new Set<string>();
+      const raw: unknown = await res.json();
+      const entries = Array.isArray(raw)
+        ? raw
+        : typeof raw === 'object' &&
+            raw !== null &&
+            Array.isArray((raw as { assets?: unknown }).assets)
+          ? (raw as { assets: unknown[] }).assets
+          : [];
+      const urls = new Set<string>();
+      for (const item of entries) {
+        if (
+          typeof item === 'object' &&
+          item !== null &&
+          typeof (item as { url?: unknown }).url === 'string' &&
+          (item as { available?: unknown }).available !== false
+        ) {
+          urls.add((item as { url: string }).url);
+        }
+      }
+      return urls;
+    })
+    .catch(() => new Set<string>());
+
+  return cachedManifestAudioUrlsPromise;
+}
+
 /**
  * Dual-mode Car Radio player:
  * Attempts to stream `.ogg` tracks via HTMLAudioElement routed into Web Audio,
@@ -118,7 +158,7 @@ export class CarRadioPlayer {
       this.playTuningStatic();
     }
 
-    this.loadStreamForStation(stationId);
+    void this.loadStreamForStation(stationId);
     this.syncPlaybackState();
   }
 
@@ -193,7 +233,7 @@ export class CarRadioPlayer {
     }
   }
 
-  private loadStreamForStation(stationId: RadioStationId): void {
+  private async loadStreamForStation(stationId: RadioStationId): Promise<void> {
     this.teardownAudioElement();
     if (stationId === 'off' || typeof Audio === 'undefined' || !this.ctx || !this.streamGain) {
       return;
@@ -203,6 +243,18 @@ export class CarRadioPlayer {
     const url = spec?.streamTrackUrls[0];
     if (!url) {
       this.streamFailed = true;
+      return;
+    }
+
+    const manifestUrls = await getManifestAudioUrls();
+    if (this.activeStation !== stationId || !this.ctx || !this.streamGain) {
+      return;
+    }
+
+    if (!manifestUrls.has(url)) {
+      this.streamReady = false;
+      this.streamFailed = true;
+      this.syncPlaybackState();
       return;
     }
 
@@ -236,6 +288,7 @@ export class CarRadioPlayer {
     } catch {
       this.streamFailed = true;
       this.streamReady = false;
+      this.syncPlaybackState();
     }
   }
 

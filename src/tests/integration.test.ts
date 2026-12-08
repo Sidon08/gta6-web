@@ -200,4 +200,31 @@ describe('Project Leonida Full Integration', () => {
     expect(vehTransform!.position.y).toBeGreaterThanOrEqual(2.0);
     expect(vehTransform!.position.y).toBeLessThan(6.0);
   });
+
+  it('accelerates Lucia personal vehicle > 20 km/h in Rapier3D WASM mode on KeyW', async () => {
+    runtime = new GameRuntime({ preferWebGPU: false, preferWorkers: false });
+    await runtime.init();
+
+    const entered = await runtime.gameplay.tryEnterOrExitNearestVehicle();
+    expect(entered).toBe(true);
+
+    const vehHandle = runtime.gameplay.protagonists.getActiveVehicleHandle();
+    expect(vehHandle).not.toBeNull();
+
+    const startZ = runtime.gameplay.getActiveProtagonist().position.z;
+    runtime.input.forward = true;
+    for (let i = 0; i < 90; i++) {
+      runtime.stepFixed(1 / 60);
+    }
+    runtime.input.forward = false;
+
+    const telemetry = runtime.physics.getVehicleTelemetry(vehHandle!);
+    expect(telemetry).not.toBeNull();
+    expect(telemetry!.speedKmh).toBeGreaterThan(20);
+
+    const active = runtime.gameplay.getActiveProtagonist();
+    expect(Math.abs(active.position.z - startZ)).toBeGreaterThan(3.0);
+    expect(active.position.y).toBeGreaterThanOrEqual(2.0);
+    expect(active.position.y).toBeLessThan(5.0);
+  });
 });

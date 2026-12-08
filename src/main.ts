@@ -522,7 +522,7 @@ export class GameRuntime {
     if (lucia.personalVehicleEntityId !== null) {
       const carPivot = new THREE.Group();
       const luciaCar = createProceduralVehicleMesh('sports_classic', 0xff2e97);
-      luciaCar.position.y = -0.62;
+      luciaCar.position.y = -0.72;
       carPivot.add(luciaCar);
       this.luciaCarWheels = this.extractWheels(luciaCar);
       this.renderEngine.registerEntityMesh(lucia.personalVehicleEntityId, carPivot);
@@ -532,7 +532,7 @@ export class GameRuntime {
     if (jason.personalVehicleEntityId !== null) {
       const carPivot = new THREE.Group();
       const jasonCar = createProceduralVehicleMesh('muscle', 0x00d9ff);
-      jasonCar.position.y = -0.68;
+      jasonCar.position.y = -0.72;
       carPivot.add(jasonCar);
       this.jasonCarWheels = this.extractWheels(jasonCar);
       this.renderEngine.registerEntityMesh(jason.personalVehicleEntityId, carPivot);
@@ -1422,9 +1422,11 @@ export class GameRuntime {
         (targetEl === this.canvas || targetEl === document.body)
       ) {
         try {
-          this.canvas.requestPointerLock?.();
+          Promise.resolve(this.canvas.requestPointerLock?.()).catch(() => {
+            // Ignore pointer lock rejection in sandboxed frames
+          });
         } catch {
-          // Ignore if pointer lock is blocked
+          // Ignore synchronous pointer lock errors
         }
         return;
       }
