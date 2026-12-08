@@ -63,6 +63,7 @@ export {
   createStreetlampSharedGeometries,
   createTrafficLightMesh,
   createWindPalmMesh,
+  setTrafficLightPhase,
 } from './procedural-buildings.js';
 export type {
   ArtDecoHotelOptions,
@@ -77,6 +78,7 @@ export {
   ProceduralVehicleFactory,
   ProceduralWeaponFactory,
   animateCharacterMesh,
+  applyVehicleDamageVisuals,
   createProceduralCharacterMesh,
   createProceduralVehicleMesh,
   createProceduralWeaponMesh,

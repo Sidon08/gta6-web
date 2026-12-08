@@ -410,6 +410,12 @@ export class ProtagonistManager {
     this.deps.ecsWorld.setTransform(s.entityId, s.position, s.rotation);
   }
 
+  public restoreVitals(id: ProtagonistId = this._activeId): void {
+    const s = this.getMutableState(id);
+    s.health = s.maxHealth;
+    s.armor = s.maxArmor;
+  }
+
   public async switchProtagonist(targetId: ProtagonistId): Promise<boolean> {
     if (this._isSwitching || targetId === this._activeId) {
       return false;

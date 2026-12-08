@@ -32,6 +32,8 @@ import {
   createPalmSharedGeometries,
   createStreetlampSharedGeometries,
   createTrafficLightMesh,
+  mergeSimpleBufferGeometries,
+  setTrafficLightPhase,
 } from './procedural-buildings.js';
 import { createSeededRng, ProceduralMaterialPalette } from './procedural-textures.js';
 import {
@@ -345,6 +347,26 @@ function generateChunkBlueprint(coord: ChunkCoord, bounds: AABB, district: Distr
   return { palms, streetlamps, decoBlocks, downtownBlocks, yellowStripes, whiteDashes };
 }
 
+interface TrackedTrafficLight {
+  readonly mesh: THREE.Group;
+  readonly worldX: number;
+  readonly worldZ: number;
+}
+
+function createClusteredSkylineHlodGeometry(): THREE.BufferGeometry {
+  const towerA = new THREE.BoxGeometry(18, 1.0, 18);
+  towerA.translate(-18, 0.5, -14);
+  const towerB = new THREE.BoxGeometry(16, 0.72, 20);
+  towerB.translate(20, 0.36, -12);
+  const towerC = new THREE.BoxGeometry(20, 0.54, 16);
+  towerC.translate(4, 0.27, 22);
+  const merged = mergeSimpleBufferGeometries([towerA, towerB, towerC]);
+  towerA.dispose();
+  towerB.dispose();
+  towerC.dispose();
+  return merged;
+}
+
 export class QuadtreeChunkStreamer {
   readonly rootGroup = new THREE.Group();
   readonly rootNode: QuadtreeNode;
@@ -355,7 +377,9 @@ export class QuadtreeChunkStreamer {
 
   private readonly chunks = new Map<ChunkKey, ChunkRuntimeEntry>();
   private readonly terrainMeshPool: THREE.Mesh[] = [];
-  private readonly hlodMeshPool: THREE.Mesh[] = [];
+  private readonly hlodSkylineMeshPool: THREE.Mesh[] = [];
+  private readonly hlodFlatMeshPool: THREE.Mesh[] = [];
+  private readonly trafficLights: TrackedTrafficLight[] = [];
 
   // Shared GPU InstancedMesh pools for LOD0/LOD1 props (keeps total draw calls strictly < 200)
   private readonly palmTrunkInstanced: THREE.InstancedMesh;
@@ -368,7 +392,10 @@ export class QuadtreeChunkStreamer {
   private readonly whiteDashInstanced: THREE.InstancedMesh;
 
   private readonly sharedTerrainMaterial: THREE.MeshStandardMaterial;
-  private readonly sharedHlodMaterial: THREE.MeshStandardMaterial;
+  private readonly sharedHlodSkylineMaterial: THREE.MeshStandardMaterial;
+  private readonly sharedHlodFlatMaterial: THREE.MeshStandardMaterial;
+  private readonly hlodSkylineGeometry: THREE.BufferGeometry;
+  private readonly hlodFlatGeometry: THREE.BufferGeometry;
   private readonly dummyMatrix = new THREE.Object3D();
 
   private activeCount = 0;
@@ -389,11 +416,20 @@ export class QuadtreeChunkStreamer {
       roughness: 0.58,
       metalness: 0.12,
     });
-    this.sharedHlodMaterial = new THREE.MeshStandardMaterial({
-      color: 0xc2b8cf,
-      roughness: 0.7,
-      metalness: 0.25,
+    this.sharedHlodSkylineMaterial = new THREE.MeshStandardMaterial({
+      color: 0xd9b3dd,
+      emissive: 0x452152,
+      emissiveIntensity: 0.28,
+      roughness: 0.55,
+      metalness: 0.28,
     });
+    this.sharedHlodFlatMaterial = new THREE.MeshStandardMaterial({
+      color: 0x2a6f8a,
+      roughness: 0.45,
+      metalness: 0.18,
+    });
+    this.hlodSkylineGeometry = createClusteredSkylineHlodGeometry();
+    this.hlodFlatGeometry = new THREE.BoxGeometry(92, 1, 92);
 
     // Pre-allocate GPU InstancedMesh pools (6 draw calls total for hundreds of objects)
     const palmBundle = createPalmSharedGeometries(palette);
@@ -620,15 +656,14 @@ export class QuadtreeChunkStreamer {
     if (lod <= 1) {
       if (entry.hlodMesh) {
         entry.hlodMesh.visible = false;
-        this.hlodMeshPool.push(entry.hlodMesh);
-        entry.hlodMesh = null;
+        this.releaseHlodMesh(entry);
       }
       if (!entry.terrainMesh || prevLod !== lod) {
         const buffers = buildChunkTerrainBuffers(entry.descriptor.key, entry.descriptor.bounds, lod);
         this.applyTerrainBuffers(entry, buffers);
       }
     } else {
-      // LOD2: HLOD merged low-poly block
+      // LOD2: HLOD clustered Miami skyline / flat horizon block
       if (entry.terrainMesh) {
         entry.terrainMesh.visible = false;
         this.terrainMeshPool.push(entry.terrainMesh);
@@ -715,27 +750,42 @@ export class QuadtreeChunkStreamer {
   }
 
   private acquireHlodMesh(entry: ChunkRuntimeEntry): THREE.Mesh {
-    let mesh = this.hlodMeshPool.pop();
     const b = entry.descriptor.bounds;
     const cx = (b.min.x + b.max.x) * 0.5;
     const cz = (b.min.z + b.max.z) * 0.5;
-    const isLand =
+    const isSkyline =
       entry.descriptor.district === 'vice_strip' || entry.descriptor.district === 'downtown_island';
     const blockHeight =
       entry.descriptor.district === 'downtown_island'
-        ? 38
+        ? 54
         : entry.descriptor.district === 'vice_strip'
-          ? 14
+          ? 22
           : 1.0;
 
+    let mesh = isSkyline ? this.hlodSkylineMeshPool.pop() : this.hlodFlatMeshPool.pop();
     if (!mesh) {
-      mesh = new THREE.Mesh(new THREE.BoxGeometry(92, 1, 92), this.sharedHlodMaterial);
+      mesh = isSkyline
+        ? new THREE.Mesh(this.hlodSkylineGeometry, this.sharedHlodSkylineMaterial)
+        : new THREE.Mesh(this.hlodFlatGeometry, this.sharedHlodFlatMaterial);
       this.rootGroup.add(mesh);
     }
+
     mesh.scale.set(1, blockHeight, 1);
-    mesh.position.set(cx, isLand ? LAND_ELEVATION_Y + blockHeight * 0.5 : -0.8, cz);
+    mesh.position.set(cx, isSkyline ? LAND_ELEVATION_Y : -0.8, cz);
     mesh.visible = true;
     return mesh;
+  }
+
+  private releaseHlodMesh(entry: ChunkRuntimeEntry): void {
+    const mesh = entry.hlodMesh;
+    if (!mesh) return;
+    mesh.visible = false;
+    if (mesh.geometry === this.hlodSkylineGeometry) {
+      this.hlodSkylineMeshPool.push(mesh);
+    } else {
+      this.hlodFlatMeshPool.push(mesh);
+    }
+    entry.hlodMesh = null;
   }
 
   private buildChunkDetailGroup(entry: ChunkRuntimeEntry): THREE.Group {
@@ -789,9 +839,12 @@ export class QuadtreeChunkStreamer {
     if (entry.descriptor.district === 'vice_strip' && b.min.x <= 275 && b.max.x >= 245) {
       for (const crossZ of VICE_ROAD_LAYOUT.CROSS_STREETS_Z) {
         if (crossZ >= b.min.z && crossZ < b.max.z) {
+          const lx = 248;
+          const lz = crossZ - 14;
           const light = createTrafficLightMesh('green');
-          light.position.set(248, LAND_ELEVATION_Y + SIDEWALK_STEP_Y, crossZ - 14);
+          light.position.set(lx, LAND_ELEVATION_Y + SIDEWALK_STEP_Y, lz);
           group.add(light);
+          this.trafficLights.push({ mesh: light, worldX: lx, worldZ: lz });
         }
       }
     }
@@ -806,9 +859,7 @@ export class QuadtreeChunkStreamer {
       entry.terrainMesh = null;
     }
     if (entry.hlodMesh) {
-      entry.hlodMesh.visible = false;
-      this.hlodMeshPool.push(entry.hlodMesh);
-      entry.hlodMesh = null;
+      this.releaseHlodMesh(entry);
     }
     if (entry.detailGroup) {
       entry.detailGroup.visible = false;
@@ -925,20 +976,31 @@ export class QuadtreeChunkStreamer {
     this.whiteDashInstanced.instanceMatrix.needsUpdate = true;
   }
 
+  /** Synchronizes all loaded traffic light lenses with the AI RoadGraph signal phases. */
+  syncTrafficLights(getPhaseAt: (x: number, z: number) => 'green' | 'yellow' | 'red'): void {
+    for (const entry of this.trafficLights) {
+      if (entry.mesh.parent && !entry.mesh.parent.visible) continue;
+      setTrafficLightPhase(entry.mesh, getPhaseAt(entry.worldX, entry.worldZ));
+    }
+  }
+
   attachDynamicEntityToChunk(_entityId: EntityId, _worldX: number, _worldZ: number): void {
     // Reserved for dynamic prop tracking across chunks
   }
 
   dispose(): void {
     for (const mesh of this.terrainMeshPool) mesh.geometry.dispose();
-    for (const mesh of this.hlodMeshPool) mesh.geometry.dispose();
     for (const entry of this.chunks.values()) {
       entry.terrainMesh?.geometry.dispose();
-      entry.hlodMesh?.geometry.dispose();
       entry.detailGroup?.traverse((obj) => {
         if (obj instanceof THREE.Mesh) obj.geometry.dispose();
       });
     }
+    this.hlodSkylineMeshPool.length = 0;
+    this.hlodFlatMeshPool.length = 0;
+    this.trafficLights.length = 0;
+    this.hlodSkylineGeometry.dispose();
+    this.hlodFlatGeometry.dispose();
     this.palmTrunkInstanced.dispose();
     this.palmCanopyInstanced.dispose();
     this.lampPoleInstanced.dispose();
@@ -948,7 +1010,8 @@ export class QuadtreeChunkStreamer {
     this.yellowStripeInstanced.dispose();
     this.whiteDashInstanced.dispose();
     this.sharedTerrainMaterial.dispose();
-    this.sharedHlodMaterial.dispose();
+    this.sharedHlodSkylineMaterial.dispose();
+    this.sharedHlodFlatMaterial.dispose();
     this.rootGroup.clear();
   }
 }

@@ -265,6 +265,11 @@ export class WorldSystem implements IWorldSystem {
     this.interiors.update(frameDt);
   }
 
+  syncTrafficLights(getPhaseAt: (x: number, z: number) => 'green' | 'yellow' | 'red'): void {
+    if (this.isDisposed) return;
+    this.quadtree.syncTrafficLights(getPhaseAt);
+  }
+
   getDistrictAt(worldX: number, worldZ: number): DistrictId {
     return computeDistrictAt(worldX, worldZ);
   }

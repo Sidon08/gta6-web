@@ -350,6 +350,7 @@ export class AtmosphereController {
   private readonly neonFogTint = new THREE.Color(0x351754);
   private readonly tempColor = new THREE.Color();
   private lastSkyVertexUpdateHour = -999;
+  private lastWetScanChildCount = -1;
 
   constructor(
     scene: THREE.Scene,
@@ -441,11 +442,11 @@ export class AtmosphereController {
     this.scene.add(this.sunDiscMesh);
 
     // GPU-Instanced Rain Particles
-    const rainGeo = new THREE.BoxGeometry(0.018, 0.72, 0.018);
+    const rainGeo = new THREE.BoxGeometry(0.024, 0.92, 0.024);
     this.rainMaterial = new THREE.MeshBasicMaterial({
       color: 0xc2ddff,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.56,
       depthWrite: false,
     });
     this.rainMesh = new THREE.InstancedMesh(rainGeo, this.rainMaterial, RAIN_PARTICLE_COUNT);
@@ -783,9 +784,9 @@ export class AtmosphereController {
     const wLen = Math.hypot(wx, wy) || 1;
     this.currentWindDir = { x: wx / wLen, y: wy / wLen };
 
-    // Wetness wets rapidly in rain, dries more slowly once clear
+    // Wetness wets briskly in rain, dries gradually once clear
     const targetWet = targetPreset.targetWetness;
-    const rate = targetWet > this.currentRoadWetness ? 0.22 : 0.05;
+    const rate = targetWet > this.currentRoadWetness ? 0.45 : 0.06;
     const step = 1 - Math.exp(-rate * Math.max(frameDt, 0));
     this.currentRoadWetness = lerp(this.currentRoadWetness, targetWet, step);
 
@@ -977,7 +978,7 @@ export class AtmosphereController {
     }
 
     this.rainMesh.visible = true;
-    this.rainMaterial.opacity = 0.45 * this.currentRainIntensity;
+    this.rainMaterial.opacity = 0.56 * this.currentRainIntensity;
     const activeDrops = Math.max(100, Math.floor(RAIN_PARTICLE_COUNT * this.currentRainIntensity));
     this.rainMesh.count = activeDrops;
 
@@ -1017,15 +1018,21 @@ export class AtmosphereController {
   }
 
   private updateWetAsphaltMaterials(): void {
+    const childCount = this.scene.children.length;
+    if (childCount !== this.lastWetScanChildCount) {
+      this.lastWetScanChildCount = childCount;
+      this.inspectObjectForWetMaterials(this.scene);
+    }
+
     const wet = this.currentRoadWetness;
     for (const [mat, base] of this.wetMaterials) {
       if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
-      mat.roughness = lerp(base.roughness, 0.11, wet);
-      mat.metalness = lerp(base.metalness, Math.max(base.metalness, 0.24), wet);
-      mat.envMapIntensity = lerp(base.envMapIntensity, 2.75, wet);
+      mat.roughness = lerp(base.roughness, 0.08, wet);
+      mat.metalness = lerp(base.metalness, Math.max(base.metalness, 0.30), wet);
+      mat.envMapIntensity = lerp(base.envMapIntensity, 3.2, wet);
       if (mat instanceof THREE.MeshPhysicalMaterial) {
-        mat.clearcoat = lerp(base.clearcoat, 0.92, wet);
-        mat.clearcoatRoughness = lerp(base.clearcoatRoughness, 0.05, wet);
+        mat.clearcoat = lerp(base.clearcoat, 0.95, wet);
+        mat.clearcoatRoughness = lerp(base.clearcoatRoughness, 0.04, wet);
       }
     }
   }

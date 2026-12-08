@@ -623,4 +623,133 @@ export const VICE_UI_STYLES = `
 .vice-tel-ok { color: #5dffb0; }
 .vice-tel-warn { color: #ffb84d; }
 .vice-tel-bad { color: #ff2e63; }
+
+.vice-settings-section-label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #00f0ff;
+  margin-top: 2px;
+}
+
+/* Controls Guide (H) */
+.vice-controls-help {
+  position: absolute;
+  top: 50%;
+  right: 22px;
+  transform: translateY(-50%);
+  width: 310px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-color: rgba(255, 46, 147, 0.55);
+}
+
+.vice-controls-help.hidden {
+  display: none;
+}
+
+.vice-controls-title {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #ff6ec7;
+  border-bottom: 1px solid rgba(0, 240, 255, 0.25);
+  padding-bottom: 6px;
+}
+
+.vice-controls-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.vice-controls-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.vice-controls-key {
+  font-weight: 800;
+  color: #00f0ff;
+  white-space: nowrap;
+}
+
+.vice-controls-desc {
+  color: rgba(246, 242, 255, 0.85);
+  text-align: right;
+}
+
+/* Cinematic Center Banner (MISSION PASSED / WASTED / VICE CITY COMPLETE) */
+.vice-banner {
+  position: absolute;
+  top: 26%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  min-width: 380px;
+  max-width: 720px;
+  padding: 20px 36px;
+  text-align: center;
+  border-radius: 12px;
+  background: linear-gradient(145deg, rgba(10, 6, 24, 0.92), rgba(26, 10, 44, 0.9));
+  border: 2px solid #ffb84d;
+  box-shadow: 0 0 42px rgba(255, 184, 77, 0.42);
+  animation: vice-banner-in 0.28s ease-out;
+}
+
+.vice-banner.hidden {
+  display: none;
+}
+
+.vice-banner.accent-gold {
+  border-color: #ffb84d;
+  box-shadow: 0 0 42px rgba(255, 184, 77, 0.45);
+}
+
+.vice-banner.accent-pink {
+  border-color: #ff2e93;
+  box-shadow: 0 0 42px rgba(255, 46, 147, 0.5);
+}
+
+.vice-banner.accent-red {
+  border-color: #ff2e63;
+  box-shadow: 0 0 46px rgba(255, 46, 99, 0.55);
+}
+
+.vice-banner.accent-cyan {
+  border-color: #00f0ff;
+  box-shadow: 0 0 42px rgba(0, 240, 255, 0.45);
+}
+
+.vice-banner-title {
+  font-size: 34px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #ffffff;
+  text-shadow: 0 0 18px rgba(255, 255, 255, 0.45);
+}
+
+.vice-banner.accent-gold .vice-banner-title { color: #ffd166; text-shadow: 0 0 18px rgba(255, 209, 102, 0.7); }
+.vice-banner.accent-pink .vice-banner-title { color: #ff6ec7; text-shadow: 0 0 18px rgba(255, 46, 147, 0.75); }
+.vice-banner.accent-red .vice-banner-title { color: #ff2e63; text-shadow: 0 0 18px rgba(255, 46, 99, 0.8); }
+.vice-banner.accent-cyan .vice-banner-title { color: #00f0ff; text-shadow: 0 0 18px rgba(0, 240, 255, 0.75); }
+
+.vice-banner-sub {
+  margin-top: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: rgba(246, 242, 255, 0.9);
+}
+
+@keyframes vice-banner-in {
+  from { opacity: 0; transform: translate(-50%, -56%) scale(0.94); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
 `;

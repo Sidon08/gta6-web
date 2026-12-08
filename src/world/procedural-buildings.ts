@@ -229,7 +229,7 @@ export interface PalmGeometryBundle {
   readonly canopyMaterial: THREE.MeshStandardMaterial;
 }
 
-function mergeSimpleBufferGeometries(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+export function mergeSimpleBufferGeometries(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
   let totalVerts = 0;
   let totalIndices = 0;
   for (const g of geos) {
@@ -434,23 +434,49 @@ export function createTrafficLightMesh(activePhase: 'green' | 'yellow' | 'red' =
   housing.position.set(4.2, 5.4, 0);
   group.add(housing);
 
-  const makeLens = (color: number, active: boolean, yOffset: number): THREE.Mesh => {
+  const makeLens = (
+    name: 'light_red' | 'light_yellow' | 'light_green',
+    color: number,
+    active: boolean,
+    yOffset: number
+  ): THREE.Mesh => {
     const mat = new THREE.MeshStandardMaterial({
       color,
       emissive: color,
-      emissiveIntensity: active ? 2.8 : 0.15,
+      emissiveIntensity: active ? 3.2 : 0.12,
       roughness: 0.2,
     });
     const lens = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), mat);
+    lens.name = name;
     lens.position.set(4.2, 5.4 + yOffset, 0.23);
     return lens;
   };
 
-  group.add(makeLens(0xff2233, activePhase === 'red', 0.42));
-  group.add(makeLens(0xffbb00, activePhase === 'yellow', 0.0));
-  group.add(makeLens(0x11ff66, activePhase === 'green', -0.42));
+  group.add(makeLens('light_red', 0xff2233, activePhase === 'red', 0.42));
+  group.add(makeLens('light_yellow', 0xffbb00, activePhase === 'yellow', 0.0));
+  group.add(makeLens('light_green', 0x11ff66, activePhase === 'green', -0.42));
 
   return group;
+}
+
+/** Updates the active Red / Yellow / Green lens glow on a procedural traffic light mesh. */
+export function setTrafficLightPhase(
+  mesh: THREE.Object3D,
+  phase: 'green' | 'yellow' | 'red'
+): void {
+  const red = mesh.getObjectByName('light_red');
+  const yellow = mesh.getObjectByName('light_yellow');
+  const green = mesh.getObjectByName('light_green');
+
+  if (red instanceof THREE.Mesh && red.material instanceof THREE.MeshStandardMaterial) {
+    red.material.emissiveIntensity = phase === 'red' ? 3.2 : 0.12;
+  }
+  if (yellow instanceof THREE.Mesh && yellow.material instanceof THREE.MeshStandardMaterial) {
+    yellow.material.emissiveIntensity = phase === 'yellow' ? 3.2 : 0.12;
+  }
+  if (green instanceof THREE.Mesh && green.material instanceof THREE.MeshStandardMaterial) {
+    green.material.emissiveIntensity = phase === 'green' ? 3.2 : 0.12;
+  }
 }
 
 /** Builds a stepped glass & steel Downtown skyscraper. */

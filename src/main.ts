@@ -29,6 +29,7 @@ import type { HudStateSnapshot, MinimapMarker } from './core/contracts/ui.js';
 import {
   WorldSystem,
   animateCharacterMesh,
+  applyVehicleDamageVisuals,
   createProceduralCharacterMesh,
   createProceduralVehicleMesh,
 } from './world/index.js';
@@ -234,6 +235,8 @@ export class GameRuntime {
   private jasonPivotGroup: THREE.Group | null = null;
   private luciaCharMesh: THREE.Group | null = null;
   private jasonCharMesh: THREE.Group | null = null;
+  private luciaCarMesh: THREE.Group | null = null;
+  private jasonCarMesh: THREE.Group | null = null;
   private luciaCarWheels: THREE.Object3D[] = [];
   private jasonCarWheels: THREE.Object3D[] = [];
 
@@ -250,6 +253,17 @@ export class GameRuntime {
   private cachedGpsRoute: readonly Vec3[] = [];
   private gpsTickCounter = 0;
   private radioIndex = 0;
+  private wastedPending = false;
+  private wastedTimerSec = 0;
+
+  private readonly resolveTrafficLightPhaseAt = (
+    x: number,
+    z: number
+  ): 'green' | 'yellow' | 'red' => {
+    const node = this.ai.roadGraph.findNearestNode({ x, y: 2, z }, 45);
+    const state = node ? this.ai.roadGraph.getTrafficLightState(node.id) : null;
+    return state ? state.northSouthPhase : 'green';
+  };
 
   private boundKeyDown: ((e: KeyboardEvent) => void) | null = null;
   private boundKeyUp: ((e: KeyboardEvent) => void) | null = null;
@@ -346,15 +360,21 @@ export class GameRuntime {
     this.subscribeEvents();
     this.bindInputListeners();
 
+    await this.gameplay.loadFromLocalOrCloud().catch(() => false);
+
     const availableMissions = this.gameplay.getAvailableMissions();
     const starterMission = availableMissions[0];
-    if (starterMission && this.gameplay.getActiveMission() === null) {
+    if (
+      starterMission &&
+      this.gameplay.getActiveMission() === null &&
+      !this.gameplay.isAllMissionsCompleted()
+    ) {
       this.gameplay.startMission(starterMission.missionId);
     }
     this.refreshGpsRoute(this.gameplay.getActiveProtagonist().position);
     this.ui.showNotification(
       'Welcome to Vice City',
-      'WASD Move/Drive • Click to Look • F Enter Car • Tab Weapons • T Switch • M Map',
+      'WASD Move/Drive • Click Look • F Car • E Safehouse • H Controls • M Map',
       6000
     );
 
@@ -445,6 +465,22 @@ export class GameRuntime {
       this.refreshGpsRoute(active.position);
     }
 
+    // WASTED detection & automatic Ocean View Safehouse respawn after 2.5s
+    if (active.health <= 0 && !this.wastedPending) {
+      this.wastedPending = true;
+      this.wastedTimerSec = 2.5;
+      this.ui.showBanner('WASTED', 'Respawning at Ocean View Safehouse...', 'red', 2500);
+    }
+    if (this.wastedPending) {
+      this.wastedTimerSec -= fixedDt;
+      if (this.wastedTimerSec <= 0) {
+        this.wastedPending = false;
+        this.gameplay.protagonists.respawnAtSafehouse();
+        this.ai.clearWantedLevel();
+        this.refreshGpsRoute(this.gameplay.getActiveProtagonist().position);
+      }
+    }
+
     this.eventBus.flush();
   }
 
@@ -459,8 +495,9 @@ export class GameRuntime {
       }
     }
 
-    this.syncProtagonistVisuals(frameDt);
+    this.syncProtagonistVisuals(frameDt, alpha);
     this.syncLivingWorldPools(frameDt);
+    this.worldSystem.syncTrafficLights(this.resolveTrafficLightPhaseAt);
     this.updateCameraFollow(frameDt, alpha);
     this.worldSystem.update(frameDt, alpha);
     this.renderEngine.render(alpha, frameDt);
@@ -524,6 +561,7 @@ export class GameRuntime {
       const luciaCar = createProceduralVehicleMesh('sports_classic', 0xff2e97);
       luciaCar.position.y = -0.72;
       carPivot.add(luciaCar);
+      this.luciaCarMesh = luciaCar;
       this.luciaCarWheels = this.extractWheels(luciaCar);
       this.renderEngine.registerEntityMesh(lucia.personalVehicleEntityId, carPivot);
       this.trackedEntities.push(lucia.personalVehicleEntityId);
@@ -534,6 +572,7 @@ export class GameRuntime {
       const jasonCar = createProceduralVehicleMesh('muscle', 0x00d9ff);
       jasonCar.position.y = -0.72;
       carPivot.add(jasonCar);
+      this.jasonCarMesh = jasonCar;
       this.jasonCarWheels = this.extractWheels(jasonCar);
       this.renderEngine.registerEntityMesh(jason.personalVehicleEntityId, carPivot);
       this.trackedEntities.push(jason.personalVehicleEntityId);
@@ -661,7 +700,7 @@ export class GameRuntime {
     this.waypointPillarMat = null;
   }
 
-  private syncProtagonistVisuals(frameDt: number): void {
+  private syncProtagonistVisuals(frameDt: number, alpha: number): void {
     const activeId = this.gameplay.activeProtagonistId;
     const activeVeh = this.gameplay.protagonists.getActiveVehicleHandle();
     const inVehicle = activeVeh !== null;
@@ -687,7 +726,8 @@ export class GameRuntime {
       animateCharacterMesh(this.jasonCharMesh, speed, this.elapsedSec);
     }
 
-    const luciaVehHandle = this.gameplay.getProtagonist('lucia').personalVehicleHandle;
+    const luciaProfile = this.gameplay.getProtagonist('lucia');
+    const luciaVehHandle = luciaProfile.personalVehicleHandle;
     const luciaVehTel = luciaVehHandle !== null ? this.physics.getVehicleTelemetry(luciaVehHandle) : null;
     if (luciaVehTel) {
       const spin = ((luciaVehTel.speedKmh / 3.6) / 0.35) * frameDt;
@@ -695,9 +735,17 @@ export class GameRuntime {
         const w = this.luciaCarWheels[i];
         if (w) w.rotation.x += spin;
       }
+      if (this.luciaCarMesh) {
+        applyVehicleDamageVisuals(
+          this.luciaCarMesh,
+          luciaVehTel.damage,
+          activeVeh === luciaVehHandle && this.input.backward
+        );
+      }
     }
 
-    const jasonVehHandle = this.gameplay.getProtagonist('jason').personalVehicleHandle;
+    const jasonProfile = this.gameplay.getProtagonist('jason');
+    const jasonVehHandle = jasonProfile.personalVehicleHandle;
     const jasonVehTel = jasonVehHandle !== null ? this.physics.getVehicleTelemetry(jasonVehHandle) : null;
     if (jasonVehTel) {
       const spin = ((jasonVehTel.speedKmh / 3.6) / 0.37) * frameDt;
@@ -705,6 +753,39 @@ export class GameRuntime {
         const w = this.jasonCarWheels[i];
         if (w) w.rotation.x += spin;
       }
+      if (this.jasonCarMesh) {
+        applyVehicleDamageVisuals(
+          this.jasonCarMesh,
+          jasonVehTel.damage,
+          activeVeh === jasonVehHandle && this.input.backward
+        );
+      }
+    }
+
+    // Engine smoke VFX when active protagonist's personal vehicle engineHealth < 65
+    const activeProfile = activeId === 'lucia' ? luciaProfile : jasonProfile;
+    const activePersonalTel = activeId === 'lucia' ? luciaVehTel : jasonVehTel;
+    if (
+      activePersonalTel &&
+      activePersonalTel.damage.engineHealth < 65 &&
+      activeProfile.personalVehicleEntityId !== null &&
+      this.ecsWorld.getInterpolatedTransform(
+        activeProfile.personalVehicleEntityId,
+        alpha,
+        this.tmpVehPos,
+        this.tmpVehRot
+      )
+    ) {
+      const yaw = yawFromQuat(this.tmpVehRot);
+      const hoodPos: Vec3 = {
+        x: this.tmpVehPos.x + Math.sin(yaw) * 1.45,
+        y: this.tmpVehPos.y + 0.45,
+        z: this.tmpVehPos.z + Math.cos(yaw) * 1.45,
+      };
+      const intensity = Math.min(1, (65 - activePersonalTel.damage.engineHealth) / 65);
+      this.renderEngine.setVehicleSmoke(hoodPos, intensity);
+    } else {
+      this.renderEngine.setVehicleSmoke(null, 0);
     }
   }
 
@@ -1186,15 +1267,15 @@ export class GameRuntime {
     }
 
     let prompt: string | null = null;
-    if (activeVeh === null && this.gameplay.isNearPersonalVehicleTrunk()) {
+    const activeIntr = this.worldSystem.getActiveInterior();
+    if (activeIntr && activeIntr.type === 'safehouse') {
+      prompt = '[E] Rest & Save at Safehouse';
+    } else if (activeVeh === null && this.gameplay.isNearPersonalVehicleTrunk()) {
       prompt = '[F] Enter Vehicle  |  [B] Open Trunk Stash';
     } else if (activeVeh !== null) {
       prompt = '[F] Exit Vehicle  |  [R] Radio';
-    } else {
-      const activeIntr = this.worldSystem.getActiveInterior();
-      if (activeIntr) {
-        prompt = `Inside ${activeIntr.name}`;
-      }
+    } else if (activeIntr) {
+      prompt = `Inside ${activeIntr.name}`;
     }
 
     const telemetry: TelemetrySnapshot = {
@@ -1323,6 +1404,28 @@ export class GameRuntime {
         this.ui.setScreen('hud');
       },
     });
+    this.ui.bindExtendedCallbacks({
+      onSetTimeOfDay: (hour) => {
+        this.renderEngine.setTimeOfDay(hour);
+        this.audio.playUiClick('confirm');
+      },
+      onSetWeather: (weather) => {
+        this.renderEngine.setWeather(weather, 1.5);
+        this.audio.playUiClick('confirm');
+      },
+      onSaveGame: () => {
+        void this.gameplay.saveToLocalOrCloud().then(() => {
+          this.ui.showNotification('Cloud Save', 'Progress saved to server & local storage.', 2400);
+          this.audio.playUiClick('confirm');
+        });
+      },
+      onStartMission: (missionId) => {
+        if (this.gameplay.startMission(missionId)) {
+          this.refreshGpsRoute(this.gameplay.getActiveProtagonist().position);
+          this.audio.playUiClick('confirm');
+        }
+      },
+    });
   }
 
   private subscribeEvents(): void {
@@ -1359,9 +1462,13 @@ export class GameRuntime {
           maxDistanceMeters: 160,
           enableDoppler: false,
         });
+        if (p.weaponId === 'grenade_frag') {
+          this.renderEngine.spawnImpactSparks(p.origin, true);
+        }
       }),
       this.eventBus.on('collision', (p) => {
         if (p.impulse > 20) {
+          this.renderEngine.spawnImpactSparks(p.point, p.impulse > 90);
           this.audio.playSpatialSound({
             soundId: 'impact_heavy',
             category: 'sfx',
@@ -1378,11 +1485,23 @@ export class GameRuntime {
         this.ui.showNotification('Entered Interior', p.interiorId.replace(/_/g, ' '), 2000);
       }),
       this.eventBus.on('mission:updated', (p) => {
-        this.ui.showNotification(
-          `Mission ${p.status.toUpperCase()}`,
-          p.objectiveText,
-          3200
-        );
+        this.refreshGpsRoute(this.gameplay.getActiveProtagonist().position);
+        if (p.status === 'completed') {
+          if (this.gameplay.isAllMissionsCompleted()) {
+            this.ui.showBanner(
+              'VICE CITY COMPLETE',
+              'All Vice Strip story missions finished!',
+              'cyan',
+              5500
+            );
+          } else {
+            this.ui.showBanner('MISSION PASSED', p.objectiveText, 'gold', 4200);
+          }
+        } else if (p.status === 'failed') {
+          this.ui.showBanner('MISSION FAILED', p.objectiveText, 'red', 3500);
+        } else {
+          this.ui.showNotification('Mission Active', p.objectiveText, 3200);
+        }
       })
     );
   }
@@ -1462,6 +1581,9 @@ export class GameRuntime {
               };
           this.renderEngine.spawnTracer(muzzlePos, endPoint);
           this.renderEngine.spawnMuzzleFlash(muzzlePos);
+          if (hit.hit) {
+            this.renderEngine.spawnImpactSparks(hit.point, false);
+          }
         }
       }
     };
@@ -1565,6 +1687,47 @@ export class GameRuntime {
         e.preventDefault?.();
         this.ui.toggleDebugTelemetryOverlay();
         break;
+      case 'F5':
+        e.preventDefault?.();
+        void this.gameplay.saveToLocalOrCloud().then(() => {
+          this.ui.showNotification('Quick Save', 'Saved to cloud & local storage.', 2200);
+        });
+        break;
+      case 'KeyE': {
+        const activeIntr = this.worldSystem.getActiveInterior();
+        const activePos = this.gameplay.getActiveProtagonist().position;
+        const nearSafehouse =
+          activeIntr?.type === 'safehouse' ||
+          Math.hypot(activePos.x - 245, activePos.z - 48) < 10;
+        if (nearSafehouse) {
+          void this.gameplay.restAndSaveAtSafehouse().then(() => {
+            this.ui.showNotification(
+              'Safehouse Rest & Save',
+              'Health & armor restored, Wanted cleared (+6h).',
+              2800
+            );
+          });
+        }
+        break;
+      }
+      case 'KeyH':
+        this.ui.toggleControlsHelp();
+        break;
+      case 'KeyJ': {
+        const avail = this.gameplay.getAvailableMissions();
+        const nextMission = avail[0];
+        if (nextMission && this.gameplay.startMission(nextMission.missionId)) {
+          this.refreshGpsRoute(this.gameplay.getActiveProtagonist().position);
+        } else {
+          const cur = this.gameplay.getActiveMission();
+          this.ui.showNotification(
+            'Missions',
+            cur ? `Active: ${cur.title}` : 'All Vice Strip missions complete!',
+            2200
+          );
+        }
+        break;
+      }
       case 'KeyX':
         this.gameplay.reloadActiveWeapon();
         break;

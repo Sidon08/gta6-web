@@ -36,9 +36,32 @@ interface TracerPoolSlot {
   remainingSeconds: number;
 }
 
+interface SparkPoolSlot {
+  readonly mesh: THREE.Mesh;
+  readonly material: THREE.MeshBasicMaterial;
+  remainingSeconds: number;
+  totalSeconds: number;
+  startScale: number;
+  endScale: number;
+}
+
+interface SmokePoolSlot {
+  readonly mesh: THREE.Mesh;
+  readonly material: THREE.MeshBasicMaterial;
+  remainingSeconds: number;
+  totalSeconds: number;
+  velX: number;
+  velY: number;
+  velZ: number;
+  baseOpacity: number;
+}
+
 const TRACER_POOL_SIZE = 24;
 const TRACER_LIFETIME_SEC = 0.12;
 const MUZZLE_FLASH_LIFETIME_SEC = 0.06;
+const SPARK_POOL_SIZE = 16;
+const SMOKE_POOL_SIZE = 10;
+const SMOKE_PUFF_LIFETIME_SEC = 0.78;
 
 interface GenericRendererLike {
   domElement: HTMLCanvasElement;
@@ -99,6 +122,22 @@ export class RenderEngine implements IRenderEngine {
   private readonly muzzleFlashMat: THREE.MeshBasicMaterial;
   private readonly muzzleFlashMesh: THREE.Mesh;
   private muzzleFlashRemaining = 0;
+
+  private readonly sparkGeo = new THREE.SphereGeometry(0.2, 8, 6);
+  private readonly sparkPool: SparkPoolSlot[] = [];
+  private sparkCursor = 0;
+  private readonly explosionLight: THREE.PointLight;
+  private explosionLightRemaining = 0;
+
+  private readonly smokeGeo = new THREE.SphereGeometry(0.28, 7, 6);
+  private readonly smokePool: SmokePoolSlot[] = [];
+  private smokeCursor = 0;
+  private smokeEmitActive = false;
+  private smokeEmitX = 0;
+  private smokeEmitY = 0;
+  private smokeEmitZ = 0;
+  private smokeEmitIntensity = 0;
+  private smokeEmitCooldown = 0;
   private readonly oceanUniformState: OceanUniformState = {
     timeSeconds: 0,
     waveAmplitudeScale: 1,
@@ -170,6 +209,55 @@ export class RenderEngine implements IRenderEngine {
     this.muzzleFlashMesh.visible = false;
     this.muzzleFlashMesh.frustumCulled = false;
     this.scene.add(this.muzzleFlashMesh);
+
+    for (let i = 0; i < SPARK_POOL_SIZE; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffc864,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(this.sparkGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this.sparkPool.push({
+        mesh,
+        material: mat,
+        remainingSeconds: 0,
+        totalSeconds: 0.2,
+        startScale: 0.4,
+        endScale: 1.8,
+      });
+    }
+
+    this.explosionLight = new THREE.PointLight(0xff8c33, 0, 28, 2);
+    this.explosionLight.visible = false;
+    this.scene.add(this.explosionLight);
+
+    for (let i = 0; i < SMOKE_POOL_SIZE; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x3b3f46,
+        transparent: true,
+        opacity: 0.5,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.smokeGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this.smokePool.push({
+        mesh,
+        material: mat,
+        remainingSeconds: 0,
+        totalSeconds: SMOKE_PUFF_LIFETIME_SEC,
+        velX: 0,
+        velY: 1.8,
+        velZ: 0,
+        baseOpacity: 0.45,
+      });
+    }
   }
 
   public get backend(): RendererBackend {
@@ -549,6 +637,44 @@ export class RenderEngine implements IRenderEngine {
     this.muzzleFlashRemaining = MUZZLE_FLASH_LIFETIME_SEC;
   }
 
+  public spawnImpactSparks(position: Vec3, isExplosion = false): void {
+    const slot = this.sparkPool[this.sparkCursor];
+    this.sparkCursor = (this.sparkCursor + 1) % this.sparkPool.length;
+    if (!slot) return;
+
+    const duration = isExplosion ? 0.35 : 0.18;
+    slot.totalSeconds = duration;
+    slot.remainingSeconds = duration;
+    slot.startScale = isExplosion ? 0.95 : 0.35;
+    slot.endScale = isExplosion ? 6.8 : 1.85;
+    slot.material.color.setHex(isExplosion ? 0xff6e24 : 0xffd26a);
+    slot.material.opacity = isExplosion ? 0.98 : 0.9;
+    slot.mesh.position.set(position.x, position.y, position.z);
+    slot.mesh.scale.setScalar(slot.startScale);
+    slot.mesh.visible = true;
+
+    if (isExplosion) {
+      this.explosionLight.position.set(position.x, position.y + 0.6, position.z);
+      this.explosionLight.intensity = 18.0;
+      this.explosionLight.visible = true;
+      this.explosionLightRemaining = 0.32;
+    }
+  }
+
+  public setVehicleSmoke(position: Vec3 | null, intensity01: number): void {
+    const clamped = Math.max(0, Math.min(1, intensity01));
+    if (position === null || clamped <= 0.1) {
+      this.smokeEmitActive = false;
+      this.smokeEmitIntensity = 0;
+      return;
+    }
+    this.smokeEmitActive = true;
+    this.smokeEmitX = position.x;
+    this.smokeEmitY = position.y;
+    this.smokeEmitZ = position.z;
+    this.smokeEmitIntensity = clamped;
+  }
+
   private updateCombatVfx(dt: number): void {
     for (let i = 0; i < this.tracerPool.length; i++) {
       const slot = this.tracerPool[i];
@@ -574,6 +700,76 @@ export class RenderEngine implements IRenderEngine {
         this.muzzleFlashLight.intensity = 6.5 * t;
         this.muzzleFlashMat.opacity = t;
         this.muzzleFlashMesh.scale.setScalar(0.75 + 0.5 * t);
+      }
+    }
+
+    for (let i = 0; i < this.sparkPool.length; i++) {
+      const slot = this.sparkPool[i];
+      if (!slot || slot.remainingSeconds <= 0) continue;
+      slot.remainingSeconds -= dt;
+      if (slot.remainingSeconds <= 0) {
+        slot.remainingSeconds = 0;
+        slot.mesh.visible = false;
+      } else {
+        const progress = 1 - slot.remainingSeconds / slot.totalSeconds;
+        const scale = slot.startScale + (slot.endScale - slot.startScale) * progress;
+        slot.mesh.scale.setScalar(scale);
+        slot.material.opacity = (1 - progress) * 0.95;
+      }
+    }
+
+    if (this.explosionLightRemaining > 0) {
+      this.explosionLightRemaining -= dt;
+      if (this.explosionLightRemaining <= 0) {
+        this.explosionLightRemaining = 0;
+        this.explosionLight.visible = false;
+        this.explosionLight.intensity = 0;
+      } else {
+        this.explosionLight.intensity = 18.0 * (this.explosionLightRemaining / 0.32);
+      }
+    }
+
+    if (this.smokeEmitActive) {
+      this.smokeEmitCooldown -= dt;
+      if (this.smokeEmitCooldown <= 0) {
+        this.smokeEmitCooldown = Math.max(0.055, 0.14 - this.smokeEmitIntensity * 0.08);
+        const slot = this.smokePool[this.smokeCursor];
+        this.smokeCursor = (this.smokeCursor + 1) % this.smokePool.length;
+        if (slot) {
+          const phase = this._elapsedSeconds * 7.3 + this.smokeCursor * 1.9;
+          slot.totalSeconds = SMOKE_PUFF_LIFETIME_SEC;
+          slot.remainingSeconds = SMOKE_PUFF_LIFETIME_SEC;
+          slot.velX = Math.sin(phase) * 0.45;
+          slot.velY = 1.65 + this.smokeEmitIntensity * 0.85;
+          slot.velZ = Math.cos(phase * 0.8) * 0.45;
+          slot.baseOpacity = 0.25 + this.smokeEmitIntensity * 0.35;
+          slot.material.color.setHex(this.smokeEmitIntensity > 0.7 ? 0x22252a : 0x525863);
+          slot.material.opacity = slot.baseOpacity;
+          slot.mesh.position.set(
+            this.smokeEmitX + Math.cos(phase) * 0.14,
+            this.smokeEmitY,
+            this.smokeEmitZ + Math.sin(phase) * 0.14
+          );
+          slot.mesh.scale.setScalar(0.55);
+          slot.mesh.visible = true;
+        }
+      }
+    }
+
+    for (let i = 0; i < this.smokePool.length; i++) {
+      const slot = this.smokePool[i];
+      if (!slot || slot.remainingSeconds <= 0) continue;
+      slot.remainingSeconds -= dt;
+      if (slot.remainingSeconds <= 0) {
+        slot.remainingSeconds = 0;
+        slot.mesh.visible = false;
+      } else {
+        const progress = 1 - slot.remainingSeconds / slot.totalSeconds;
+        slot.mesh.position.x += slot.velX * dt;
+        slot.mesh.position.y += slot.velY * dt;
+        slot.mesh.position.z += slot.velZ * dt;
+        slot.mesh.scale.setScalar(0.55 + progress * 1.95);
+        slot.material.opacity = slot.baseOpacity * (1 - progress);
       }
     }
   }
@@ -656,6 +852,22 @@ export class RenderEngine implements IRenderEngine {
     this.muzzleFlashLight.dispose();
     this.muzzleFlashGeo.dispose();
     this.muzzleFlashMat.dispose();
+
+    for (const slot of this.sparkPool) {
+      this.scene.remove(slot.mesh);
+      slot.material.dispose();
+    }
+    this.sparkPool.length = 0;
+    this.sparkGeo.dispose();
+    this.scene.remove(this.explosionLight);
+    this.explosionLight.dispose();
+
+    for (const slot of this.smokePool) {
+      this.scene.remove(slot.mesh);
+      slot.material.dispose();
+    }
+    this.smokePool.length = 0;
+    this.smokeGeo.dispose();
 
     if (this.postProcessing) {
       this.postProcessing.dispose();

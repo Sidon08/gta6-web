@@ -6,6 +6,7 @@ import type {
   TelemetrySnapshot,
   Vec2,
   WeaponId,
+  WeatherType,
 } from '../core/contracts/types.js';
 import { PERFORMANCE_BUDGET } from '../core/contracts/types.js';
 import type { HudStateSnapshot, UIScreenState } from '../core/contracts/ui.js';
@@ -20,6 +21,9 @@ export interface ModalCallbacks {
   onRetrieveFromTrunk(weaponId: WeaponId): void;
   onNavigateScreen(screen: UIScreenState): void;
   onResumeGame(): void;
+  onSetTimeOfDay(hour: number): void;
+  onSetWeather(weather: WeatherType): void;
+  onSaveGame(): void;
 }
 
 const QUALITY_PRESETS: Record<GraphicsQuality, GraphicsSettings> = {
@@ -112,6 +116,10 @@ export class UIModalsController {
   private readonly bloomToggleBtn: HTMLButtonElement;
   private readonly ssrToggleBtn: HTMLButtonElement;
   private readonly qualityBtns = new Map<GraphicsQuality, HTMLButtonElement>();
+  private readonly timeBtns = new Map<number, HTMLButtonElement>();
+  private readonly weatherBtns = new Map<WeatherType, HTMLButtonElement>();
+  private activeTimePreset = 18.25;
+  private activeWeatherPreset: WeatherType = 'clear';
 
   // Telemetry Overlay
   private readonly telemetryEl: HTMLElement;
@@ -234,6 +242,9 @@ export class UIModalsController {
     const stBtns = document.createElement('div');
     stBtns.className = 'vice-btn-row';
     stBtns.appendChild(
+      makeButton('Save to Cloud', false, () => this.callbacks.onSaveGame())
+    );
+    stBtns.appendChild(
       makeButton('Map', false, () => this.callbacks.onNavigateScreen('pause_map'))
     );
     stBtns.appendChild(makeButton('Resume', true, () => this.callbacks.onResumeGame()));
@@ -249,6 +260,50 @@ export class UIModalsController {
       );
       this.qualityBtns.set(q, btn);
       presetRow.appendChild(btn);
+    }
+
+    const timeLabel = document.createElement('div');
+    timeLabel.className = 'vice-settings-section-label';
+    timeLabel.textContent = 'Time of Day';
+
+    const timeRow = document.createElement('div');
+    timeRow.className = 'vice-btn-row';
+    const timePresets: readonly { readonly label: string; readonly hour: number }[] = [
+      { label: 'Dawn 06:15', hour: 6.25 },
+      { label: 'Noon 12:30', hour: 12.5 },
+      { label: 'Sunset 18:15', hour: 18.25 },
+      { label: 'Night 22:30', hour: 22.5 },
+    ];
+    for (const tp of timePresets) {
+      const btn = makeButton(tp.label, tp.hour === this.activeTimePreset, () => {
+        this.activeTimePreset = tp.hour;
+        this.syncEnvironmentLabels();
+        this.callbacks.onSetTimeOfDay(tp.hour);
+      });
+      this.timeBtns.set(tp.hour, btn);
+      timeRow.appendChild(btn);
+    }
+
+    const weatherLabel = document.createElement('div');
+    weatherLabel.className = 'vice-settings-section-label';
+    weatherLabel.textContent = 'Weather';
+
+    const weatherRow = document.createElement('div');
+    weatherRow.className = 'vice-btn-row';
+    const weatherPresets: readonly { readonly label: string; readonly weather: WeatherType }[] = [
+      { label: 'Clear', weather: 'clear' },
+      { label: 'Tropical Clouds', weather: 'tropical_clouds' },
+      { label: 'Storm Rain', weather: 'storm_rain' },
+      { label: 'Neon Fog', weather: 'neon_fog' },
+    ];
+    for (const wp of weatherPresets) {
+      const btn = makeButton(wp.label, wp.weather === this.activeWeatherPreset, () => {
+        this.activeWeatherPreset = wp.weather;
+        this.syncEnvironmentLabels();
+        this.callbacks.onSetWeather(wp.weather);
+      });
+      this.weatherBtns.set(wp.weather, btn);
+      weatherRow.appendChild(btn);
     }
 
     const stGrid = document.createElement('div');
@@ -329,6 +384,10 @@ export class UIModalsController {
     this.settingsModal.appendChild(stHeader);
     this.settingsModal.appendChild(presetRow);
     this.settingsModal.appendChild(stGrid);
+    this.settingsModal.appendChild(timeLabel);
+    this.settingsModal.appendChild(timeRow);
+    this.settingsModal.appendChild(weatherLabel);
+    this.settingsModal.appendChild(weatherRow);
     overlayEl.appendChild(this.settingsModal);
 
     // 4. Telemetry Overlay (F3)
@@ -445,5 +504,14 @@ export class UIModalsController {
     this.shadowsToggleBtn.textContent = this.customSettings.shadowsEnabled ? 'ON' : 'OFF';
     this.bloomToggleBtn.textContent = this.customSettings.bloomEnabled ? 'ON' : 'OFF';
     this.ssrToggleBtn.textContent = this.customSettings.ssrEnabled ? 'ON' : 'OFF';
+  }
+
+  private syncEnvironmentLabels(): void {
+    for (const [hr, btn] of this.timeBtns) {
+      btn.className = hr === this.activeTimePreset ? 'vice-btn pink' : 'vice-btn';
+    }
+    for (const [w, btn] of this.weatherBtns) {
+      btn.className = w === this.activeWeatherPreset ? 'vice-btn pink' : 'vice-btn';
+    }
   }
 }

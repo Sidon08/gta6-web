@@ -72,6 +72,11 @@ interface SavePayloadV1 {
 
 const LOCAL_SAVE_KEY = 'gta6_vice_save_v1';
 const DEFAULT_SAVE_ENDPOINT = '/api/save';
+const MISSION_CHAIN_ORDER: readonly string[] = [
+  'ocean_drive_heat',
+  'causeway_run',
+  'club_malibu_drop',
+];
 
 function asMissionId(id: string): MissionId {
   return id as MissionId;
@@ -89,7 +94,7 @@ function createInitialMissions(): MutableMission[] {
         {
           id: 'odh_1_strip',
           description: 'Head to the Ocean Drive Neon Strip',
-          targetPosition: { x: 185, y: 1.5, z: 25 },
+          targetPosition: { x: 262, y: 2.0, z: -30 },
           triggerKind: 'reach_point',
           radiusMeters: 14,
           isCompleted: false,
@@ -97,7 +102,7 @@ function createInitialMissions(): MutableMission[] {
         {
           id: 'odh_2_engage',
           description: 'Fire warning shots at the rival meet on Ocean Drive',
-          targetPosition: { x: 210, y: 1.5, z: -35 },
+          targetPosition: { x: 262, y: 2.0, z: -85 },
           triggerKind: 'fire_weapon_at_zone',
           radiusMeters: 28,
           isCompleted: false,
@@ -105,7 +110,7 @@ function createInitialMissions(): MutableMission[] {
         {
           id: 'odh_3_safehouse',
           description: 'Lose the heat and return to Ocean View Safehouse',
-          targetPosition: { x: 145, y: 1.5, z: 55 },
+          targetPosition: { x: 245, y: 2.2, z: 48 },
           triggerKind: 'reach_point_wanted_clear',
           radiusMeters: 14,
           isCompleted: false,
@@ -130,7 +135,7 @@ function createInitialMissions(): MutableMission[] {
         {
           id: 'cr_2_bridge',
           description: 'Cross the Causeway Bridge to Downtown Vice Island',
-          targetPosition: { x: -175, y: 3.0, z: 0 },
+          targetPosition: { x: -175, y: 2.2, z: 0 },
           triggerKind: 'reach_point_in_vehicle',
           radiusMeters: 18,
           isCompleted: false,
@@ -138,7 +143,7 @@ function createInitialMissions(): MutableMission[] {
         {
           id: 'cr_3_drop',
           description: 'Deliver the vehicle to the Downtown Drop Garage',
-          targetPosition: { x: -295, y: 1.5, z: -75 },
+          targetPosition: { x: -240, y: 2.2, z: -90 },
           triggerKind: 'reach_point_in_vehicle',
           radiusMeters: 16,
           isCompleted: false,
@@ -155,7 +160,7 @@ function createInitialMissions(): MutableMission[] {
         {
           id: 'cmd_1_arrive',
           description: 'Meet the contact outside Club Malibu on Vice Strip',
-          targetPosition: { x: 120, y: 1.5, z: -110 },
+          targetPosition: { x: 254, y: 2.2, z: -96 },
           triggerKind: 'reach_point',
           radiusMeters: 14,
           isCompleted: false,
@@ -171,7 +176,7 @@ function createInitialMissions(): MutableMission[] {
         {
           id: 'cmd_3_vip',
           description: 'Secure the VIP drop inside Club Malibu',
-          targetPosition: { x: 132, y: 1.5, z: -122 },
+          targetPosition: { x: 230, y: 2.2, z: -96 },
           triggerKind: 'reach_point',
           radiusMeters: 12,
           isCompleted: false,
@@ -217,7 +222,7 @@ export class MissionManager {
   private openWorldEvent: OpenWorldEventState = {
     id: 'vice_strip_courier',
     title: 'Vice Strip Neon Courier',
-    position: { x: 245, y: 1.2, z: -18 },
+    position: { x: 262, y: 2.0, z: -12 },
     rewardCash: 850,
     active: true,
   };
@@ -283,6 +288,10 @@ export class MissionManager {
 
   public getAllMissions(): readonly MissionState[] {
     return this.missions.map(toMissionState);
+  }
+
+  public isAllMissionsCompleted(): boolean {
+    return this.missions.every((m) => m.status === 'completed');
   }
 
   public getActiveOpenWorldEvent(): OpenWorldEventState {
@@ -412,6 +421,24 @@ export class MissionManager {
       status: 'completed',
       objectiveText: `${mission.title} Complete (+$${mission.rewardCash})`,
     });
+
+    // Auto-chain to the next story mission in Vice Strip order
+    const currentOrderIdx = MISSION_CHAIN_ORDER.indexOf(mission.missionId);
+    const startSearchIdx = currentOrderIdx >= 0 ? currentOrderIdx + 1 : 0;
+    for (let i = startSearchIdx; i < MISSION_CHAIN_ORDER.length; i++) {
+      const candidateId = MISSION_CHAIN_ORDER[i];
+      if (candidateId === undefined) {
+        continue;
+      }
+      const nextMission = this.missions.find(
+        (m) => m.missionId === candidateId && m.status === 'available'
+      );
+      if (nextMission !== undefined) {
+        this.startMission(nextMission.missionId);
+        break;
+      }
+    }
+
     void this.saveToLocalOrCloud();
   }
 
@@ -458,6 +485,48 @@ export class MissionManager {
     }
   }
 
+  public async loadFromLocalOrCloud(): Promise<boolean> {
+    if (typeof window !== 'undefined' && typeof globalThis.fetch === 'function') {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1500);
+      try {
+        const res = await globalThis.fetch(this.saveEndpointUrl, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const text = await res.text();
+          const parsed = JSON.parse(text) as
+            | Partial<SavePayloadV1>
+            | { readonly save?: Partial<SavePayloadV1> | null };
+          if (parsed !== null && typeof parsed === 'object') {
+            const candidate =
+              'save' in parsed ? (parsed.save ?? null) : (parsed as Partial<SavePayloadV1>);
+            if (candidate !== null && this.applySavePayload(candidate)) {
+              return true;
+            }
+          }
+        }
+      } catch {
+        // Cloud save endpoint is optional or returned non-JSON; fall back to localStorage
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    return this.loadFromLocalStorage();
+  }
+
+  public async restAndSaveAtSafehouse(onAdvanceTime?: () => void): Promise<void> {
+    this.deps.protagonists.restoreVitals();
+    this.deps.ai.clearWantedLevel();
+    if (onAdvanceTime !== undefined) {
+      onAdvanceTime();
+    }
+    await this.saveToLocalOrCloud();
+  }
+
   public loadFromLocalStorage(): boolean {
     if (typeof globalThis.localStorage === 'undefined') {
       return false;
@@ -470,28 +539,32 @@ export class MissionManager {
       }
 
       const parsed = JSON.parse(raw) as Partial<SavePayloadV1>;
-      if (parsed.version !== 1) {
-        return false;
-      }
-
-      if (parsed.protagonists !== undefined && parsed.activeProtagonistId !== undefined) {
-        this.deps.protagonists.restoreStates(parsed.activeProtagonistId, parsed.protagonists);
-      }
-      if (parsed.inventories !== undefined) {
-        this.deps.inventory.restoreInventories(parsed.inventories);
-      }
-      if (parsed.missionStatuses !== undefined) {
-        for (const m of this.missions) {
-          const savedStatus = parsed.missionStatuses[m.missionId];
-          if (savedStatus === 'completed' || savedStatus === 'available' || savedStatus === 'failed') {
-            m.status = savedStatus;
-          }
-        }
-      }
-      return true;
+      return this.applySavePayload(parsed);
     } catch {
       return false;
     }
+  }
+
+  private applySavePayload(parsed: Partial<SavePayloadV1>): boolean {
+    if (parsed.version !== 1) {
+      return false;
+    }
+
+    if (parsed.protagonists !== undefined && parsed.activeProtagonistId !== undefined) {
+      this.deps.protagonists.restoreStates(parsed.activeProtagonistId, parsed.protagonists);
+    }
+    if (parsed.inventories !== undefined) {
+      this.deps.inventory.restoreInventories(parsed.inventories);
+    }
+    if (parsed.missionStatuses !== undefined) {
+      for (const m of this.missions) {
+        const savedStatus = parsed.missionStatuses[m.missionId];
+        if (savedStatus === 'completed' || savedStatus === 'available' || savedStatus === 'failed') {
+          m.status = savedStatus;
+        }
+      }
+    }
+    return true;
   }
 
   public dispose(): void {

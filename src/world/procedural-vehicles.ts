@@ -8,6 +8,8 @@ import type {
   IProceduralAssetFactory,
   ProtagonistId,
   VehicleClass,
+  VehicleDamageState,
+  VehiclePartId,
   WeaponId,
 } from '../core/contracts/index.js';
 import { createSeededRng } from './procedural-textures.js';
@@ -71,84 +73,176 @@ export function createProceduralVehicleMesh(
     opacity: 0.78,
   });
 
-  // Lower chassis
-  const chassis = new THREE.Mesh(new THREE.BoxGeometry(bodyWidth, bodyHeight, bodyLen), paintMat);
-  chassis.position.y = 0.65;
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: 0xe6eef6,
+    roughness: 0.14,
+    metalness: 0.94,
+  });
+
+  // Lower sculpted chassis tub
+  const chassis = new THREE.Mesh(
+    new THREE.BoxGeometry(bodyWidth * 0.96, bodyHeight * 0.86, bodyLen * 0.94),
+    paintMat
+  );
+  chassis.position.y = 0.62;
   chassis.castShadow = true;
   chassis.receiveShadow = true;
   group.add(chassis);
 
-  // Police white doors contrast panel
-  if (isPolice) {
-    const doorPanel = new THREE.Mesh(
-      new THREE.BoxGeometry(bodyWidth + 0.04, bodyHeight * 0.88, bodyLen * 0.44),
-      new THREE.MeshStandardMaterial({ color: 0xf4f6f9, roughness: 0.25, metalness: 0.4 })
+  // Subtle Vice City neon underglow strip on sports/supercars
+  if (isSupercar || isMuscle) {
+    const underglow = new THREE.Mesh(
+      new THREE.BoxGeometry(bodyWidth * 0.72, 0.03, bodyLen * 0.66),
+      new THREE.MeshBasicMaterial({
+        color: isSupercar ? 0x00f0ff : 0xff2e97,
+        transparent: true,
+        opacity: 0.55,
+      })
     );
-    doorPanel.position.set(0, 0.65, 0.05);
-    group.add(doorPanel);
+    underglow.position.set(0, 0.22, 0);
+    group.add(underglow);
   }
 
-  // Cabin greenhouse
-  const cabinLen = isSuv ? bodyLen * 0.58 : bodyLen * 0.44;
-  const cabinHeight = isSuv ? 0.65 : 0.48;
+  // Tapered front hood (detachable 'hood')
+  const hood = new THREE.Mesh(
+    new THREE.BoxGeometry(bodyWidth * 0.88, bodyHeight * 0.26, bodyLen * 0.34),
+    paintMat
+  );
+  hood.name = 'hood';
+  hood.position.set(0, 0.62 + bodyHeight * 0.42, bodyLen * 0.28);
+  hood.rotation.x = 0.09;
+  hood.castShadow = true;
+  group.add(hood);
+
+  // Rear deck / trunk (detachable 'trunk')
+  const trunk = new THREE.Mesh(
+    new THREE.BoxGeometry(bodyWidth * 0.9, bodyHeight * 0.24, bodyLen * 0.24),
+    paintMat
+  );
+  trunk.name = 'trunk';
+  trunk.position.set(0, 0.62 + bodyHeight * 0.42, -bodyLen * 0.34);
+  trunk.rotation.x = -0.04;
+  group.add(trunk);
+
+  // Left & Right front doors (detachable 'door_fl', 'door_fr')
+  const doorColor = isPolice
+    ? new THREE.MeshStandardMaterial({ color: 0xf4f6f9, roughness: 0.24, metalness: 0.35 })
+    : paintMat;
+  const doorFl = new THREE.Mesh(
+    new THREE.BoxGeometry(0.08, bodyHeight * 0.78, bodyLen * 0.36),
+    doorColor
+  );
+  doorFl.name = 'door_fl';
+  doorFl.position.set(-bodyWidth * 0.49, 0.64, 0.02);
+  group.add(doorFl);
+
+  const doorFr = new THREE.Mesh(
+    new THREE.BoxGeometry(0.08, bodyHeight * 0.78, bodyLen * 0.36),
+    doorColor
+  );
+  doorFr.name = 'door_fr';
+  doorFr.position.set(bodyWidth * 0.49, 0.64, 0.02);
+  group.add(doorFr);
+
+  // Flared wheel arches
+  const archGeo = new THREE.BoxGeometry(0.14, 0.26, 0.88);
+  for (const ax of [-bodyWidth * 0.48, bodyWidth * 0.48]) {
+    for (const az of [bodyLen * 0.32, -bodyLen * 0.32]) {
+      const arch = new THREE.Mesh(archGeo, trimMat);
+      arch.position.set(ax, 0.62, az);
+      group.add(arch);
+    }
+  }
+
+  // Cabin greenhouse + sloped windshield ('windshield')
+  const cabinLen = isSuv ? bodyLen * 0.56 : bodyLen * 0.42;
+  const cabinHeight = isSuv ? 0.64 : 0.46;
+  const cabinY = 0.64 + bodyHeight * 0.45 + cabinHeight * 0.42;
+
   const cabin = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.84, cabinHeight, cabinLen),
+    new THREE.BoxGeometry(bodyWidth * 0.8, cabinHeight, cabinLen * 0.76),
     glassMat
   );
-  cabin.position.set(0, 0.65 + bodyHeight * 0.5 + cabinHeight * 0.45, -0.15);
+  cabin.position.set(0, cabinY, -0.22);
   cabin.castShadow = true;
   group.add(cabin);
 
+  const windshield = new THREE.Mesh(
+    new THREE.BoxGeometry(bodyWidth * 0.78, cabinHeight * 1.08, 0.08),
+    glassMat
+  );
+  windshield.name = 'windshield';
+  windshield.position.set(0, cabinY - 0.02, -0.22 + cabinLen * 0.42);
+  windshield.rotation.x = -0.58;
+  group.add(windshield);
+
   // Roof cap
   const roof = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.8, 0.08, cabinLen * 0.82),
+    new THREE.BoxGeometry(bodyWidth * 0.78, 0.08, cabinLen * 0.72),
     paintMat
   );
-  roof.position.set(0, 0.65 + bodyHeight * 0.5 + cabinHeight * 0.9, -0.15);
+  roof.position.set(0, cabinY + cabinHeight * 0.52, -0.24);
   group.add(roof);
 
   // Muscle blower / Supercar rear wing
   if (isMuscle) {
-    const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.65), trimMat);
-    scoop.position.set(0, 0.65 + bodyHeight * 0.5 + 0.1, bodyLen * 0.28);
+    const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.65), chromeMat);
+    scoop.position.set(0, 0.64 + bodyHeight * 0.52 + 0.08, bodyLen * 0.26);
     group.add(scoop);
   } else if (isSupercar) {
-    const spoiler = new THREE.Mesh(new THREE.BoxGeometry(bodyWidth * 0.9, 0.08, 0.34), trimMat);
-    spoiler.position.set(0, 0.65 + bodyHeight * 0.5 + 0.26, -bodyLen * 0.44);
-    group.add(spoiler);
+    const wingPylonL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.22, 0.16), trimMat);
+    wingPylonL.position.set(-bodyWidth * 0.28, 0.64 + bodyHeight * 0.5 + 0.1, -bodyLen * 0.44);
+    const wingPylonR = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.22, 0.16), trimMat);
+    wingPylonR.position.set(bodyWidth * 0.28, 0.64 + bodyHeight * 0.5 + 0.1, -bodyLen * 0.44);
+    const spoiler = new THREE.Mesh(new THREE.BoxGeometry(bodyWidth * 0.94, 0.07, 0.34), paintMat);
+    spoiler.position.set(0, 0.64 + bodyHeight * 0.5 + 0.22, -bodyLen * 0.45);
+    group.add(wingPylonL, wingPylonR, spoiler);
   }
 
-  // Front & rear bumpers
+  // Front & rear detachable bumpers ('bumper_front', 'bumper_rear') + dual chrome exhausts
   const bumperGeo = new THREE.BoxGeometry(bodyWidth + 0.06, 0.22, 0.22);
   const frontBumper = new THREE.Mesh(bumperGeo, trimMat);
-  frontBumper.position.set(0, 0.42, bodyLen * 0.5);
+  frontBumper.name = 'bumper_front';
+  frontBumper.position.set(0, 0.4, bodyLen * 0.5);
   group.add(frontBumper);
 
   const rearBumper = new THREE.Mesh(bumperGeo, trimMat);
-  rearBumper.position.set(0, 0.42, -bodyLen * 0.5);
+  rearBumper.name = 'bumper_rear';
+  rearBumper.position.set(0, 0.4, -bodyLen * 0.5);
   group.add(rearBumper);
 
-  // Headlights (+Z forward) & Taillights (-Z rear)
-  const headlightMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    emissive: 0xffffff,
-    emissiveIntensity: 2.5,
-  });
-  const taillightMat = new THREE.MeshStandardMaterial({
-    color: 0xff1122,
-    emissive: 0xff1122,
-    emissiveIntensity: 2.2,
-  });
-
-  for (const sx of [-bodyWidth * 0.34, bodyWidth * 0.34]) {
-    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.08), headlightMat);
-    hl.position.set(sx, 0.68, bodyLen * 0.5 + 0.02);
-    group.add(hl);
-
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.14, 0.08), taillightMat);
-    tl.position.set(sx, 0.68, -bodyLen * 0.5 - 0.02);
-    group.add(tl);
+  const exhaustGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.18, 8);
+  exhaustGeo.rotateX(Math.PI * 0.5);
+  for (const ex of [-bodyWidth * 0.26, bodyWidth * 0.26]) {
+    const pipe = new THREE.Mesh(exhaustGeo, chromeMat);
+    pipe.position.set(ex, 0.32, -bodyLen * 0.52);
+    group.add(pipe);
   }
+
+  // Separate left/right headlights ('headlight_l', 'headlight_r') + full-width taillight bar ('taillights')
+  const hlLeft = new THREE.Mesh(
+    new THREE.BoxGeometry(0.36, 0.14, 0.08),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 2.5 })
+  );
+  hlLeft.name = 'headlight_l';
+  hlLeft.position.set(-bodyWidth * 0.33, 0.66, bodyLen * 0.49);
+  group.add(hlLeft);
+
+  const hlRight = new THREE.Mesh(
+    new THREE.BoxGeometry(0.36, 0.14, 0.08),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 2.5 })
+  );
+  hlRight.name = 'headlight_r';
+  hlRight.position.set(bodyWidth * 0.33, 0.66, bodyLen * 0.49);
+  group.add(hlRight);
+
+  const taillights = new THREE.Mesh(
+    new THREE.BoxGeometry(bodyWidth * 0.86, 0.12, 0.08),
+    new THREE.MeshStandardMaterial({ color: 0xff1122, emissive: 0xff1122, emissiveIntensity: 1.8 })
+  );
+  taillights.name = 'taillights';
+  taillights.position.set(0, 0.68, -bodyLen * 0.49);
+  group.add(taillights);
 
   // Police roof lightbar (Red / Blue)
   if (isPolice) {
@@ -509,6 +603,51 @@ export function animateCharacterMesh(
   if (legR) legR.rotation.x = -swing;
   if (armL) armL.rotation.x = -swing * 0.85;
   if (armR) armR.rotation.x = swing * 0.85;
+}
+
+const DETACHABLE_PART_NAMES: readonly VehiclePartId[] = [
+  'hood',
+  'trunk',
+  'bumper_front',
+  'bumper_rear',
+  'door_fl',
+  'door_fr',
+  'windshield',
+];
+
+/**
+ * Updates detachable vehicle panels, broken headlight states, and braking taillight glow
+ * with zero allocations.
+ */
+export function applyVehicleDamageVisuals(
+  mesh: THREE.Object3D,
+  damage: VehicleDamageState,
+  isBraking: boolean
+): void {
+  for (const partName of DETACHABLE_PART_NAMES) {
+    const part = mesh.getObjectByName(partName);
+    if (part) {
+      part.visible = !damage.detachedParts.includes(partName);
+    }
+  }
+
+  const hlLeft = mesh.getObjectByName('headlight_l');
+  if (hlLeft instanceof THREE.Mesh && hlLeft.material instanceof THREE.MeshStandardMaterial) {
+    hlLeft.material.emissiveIntensity = damage.headlightLeftBroken ? 0.05 : 2.5;
+  }
+
+  const hlRight = mesh.getObjectByName('headlight_r');
+  if (hlRight instanceof THREE.Mesh && hlRight.material instanceof THREE.MeshStandardMaterial) {
+    hlRight.material.emissiveIntensity = damage.headlightRightBroken ? 0.05 : 2.5;
+  }
+
+  const taillights = mesh.getObjectByName('taillights');
+  if (
+    taillights instanceof THREE.Mesh &&
+    taillights.material instanceof THREE.MeshStandardMaterial
+  ) {
+    taillights.material.emissiveIntensity = isBraking ? 4.2 : 1.6;
+  }
 }
 
 export class ProceduralVehicleFactory implements IProceduralAssetFactory<THREE.Group> {

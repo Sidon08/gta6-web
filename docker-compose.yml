@@ -1,14 +1,41 @@
 services:
+  gta6-api:
+    build: ./server
+    container_name: gta6-api
+    restart: unless-stopped
+    # No host ports exposed: strictly internal on gta6-internal
+    volumes:
+      - gta6_saves:/data
+    networks:
+      - gta6-internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
   gta6-web:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
     container_name: gta6-web
     restart: unless-stopped
     # No host ports exposed: Caddy reverse-proxies gta6-web:80 over proxy-net
+    depends_on:
+      gta6-api:
+        condition: service_healthy
     volumes:
       - /opt/gta6/assets:/usr/share/nginx/html/assets:ro
     networks:
       - proxy-net
+      - gta6-internal
 
 networks:
   proxy-net:
     external: true
+  gta6-internal:
+    driver: bridge
+
+volumes:
+  gta6_saves:

@@ -2,10 +2,12 @@ import type { WeaponSpec } from '../core/contracts/gameplay.js';
 import type {
   GraphicsQuality,
   GraphicsSettings,
+  MissionId,
   ProtagonistId,
   RadioStationId,
   Vec2,
   WeaponId,
+  WeatherType,
 } from '../core/contracts/types.js';
 import type {
   HudStateSnapshot,
@@ -17,6 +19,35 @@ import { MinimapRenderer } from './minimap.js';
 import { UIModalsController } from './modals.js';
 import { VICE_UI_STYLES } from './styles.js';
 import { RadialWheelController } from './wheels.js';
+
+export type BannerAccent = 'gold' | 'pink' | 'red' | 'cyan';
+
+export interface UIExtendedCallbacks {
+  onSetTimeOfDay(hour: number): void;
+  onSetWeather(weather: WeatherType): void;
+  onSaveGame(): void;
+  onStartMission(missionId: MissionId): void;
+}
+
+const CONTROL_BINDINGS: readonly [string, string][] = [
+  ['W / A / S / D', 'Move / Drive'],
+  ['Mouse / Click', 'Camera Look / Lock Pointer'],
+  ['Left / Right Click', 'Fire / Aim'],
+  ['Space', 'Jump / Handbrake'],
+  ['Shift', 'Sprint'],
+  ['F', 'Enter / Exit Vehicle'],
+  ['Tab', 'Weapon Wheel'],
+  ['R', 'Car Radio Wheel'],
+  ['T / G', 'Switch Lucia ↔ Jason'],
+  ['C', 'Take / Exit Cover'],
+  ['B', 'Personal Vehicle Trunk'],
+  ['E', 'Interact / Rest & Save'],
+  ['J', 'Start / Cycle Mission'],
+  ['M / Esc', 'Pause Map & GPS'],
+  ['F5', 'Quick Save to Cloud'],
+  ['H', 'Toggle Controls Guide'],
+  ['F3', 'Telemetry Overlay'],
+];
 
 interface ToastRecord {
   readonly id: number;
@@ -47,9 +78,12 @@ export class UISystem implements IUISystem {
   private screen: UIScreenState = 'hud';
   private currentWaypoint: Vec2 | null = null;
   private callbacks: UICallbacks | null = null;
+  private extendedCallbacks: UIExtendedCallbacks | null = null;
   private weaponCatalog: readonly WeaponSpec[] = [];
   private latestSnapshot: HudStateSnapshot | null = null;
   private telemetryVisible = false;
+  private controlsHelpVisible = false;
+  private bannerExpiresAtMs = 0;
 
   private rootEl: HTMLElement | null = null;
   private styleEl: HTMLStyleElement | null = null;
@@ -79,6 +113,10 @@ export class UISystem implements IUISystem {
   private rpmFillEl: HTMLElement | null = null;
   private driftFlagEl: HTMLElement | null = null;
   private promptEl: HTMLElement | null = null;
+  private controlsHelpEl: HTMLElement | null = null;
+  private bannerEl: HTMLElement | null = null;
+  private bannerTitleEl: HTMLElement | null = null;
+  private bannerSubEl: HTMLElement | null = null;
 
   private minimap: MinimapRenderer | null = null;
   private wheels: RadialWheelController | null = null;
@@ -132,6 +170,10 @@ export class UISystem implements IUISystem {
 
   public bindCallbacks(callbacks: UICallbacks): void {
     this.callbacks = callbacks;
+  }
+
+  public bindExtendedCallbacks(ext: UIExtendedCallbacks): void {
+    this.extendedCallbacks = ext;
   }
 
   public setWeaponCatalog(specs: readonly WeaponSpec[]): void {
@@ -207,6 +249,25 @@ export class UISystem implements IUISystem {
     }
   }
 
+  public toggleControlsHelp(visible?: boolean): void {
+    this.controlsHelpVisible = visible !== undefined ? visible : !this.controlsHelpVisible;
+    this.controlsHelpEl?.classList.toggle('hidden', !this.controlsHelpVisible);
+  }
+
+  public showBanner(
+    title: string,
+    subtitle: string,
+    accent: BannerAccent = 'gold',
+    durationMs = 3500
+  ): void {
+    this.bannerExpiresAtMs = Date.now() + Math.max(500, durationMs);
+    if (!this.bannerEl || !this.bannerTitleEl || !this.bannerSubEl) return;
+
+    this.bannerTitleEl.textContent = title;
+    this.bannerSubEl.textContent = subtitle;
+    this.bannerEl.className = `vice-banner accent-${accent}`;
+  }
+
   public fixedUpdate(_fixedDt: number): void {
     // UI rendering runs on frame update
   }
@@ -219,6 +280,11 @@ export class UISystem implements IUISystem {
         toast.element?.remove();
         this.toasts.splice(i, 1);
       }
+    }
+
+    if (this.bannerExpiresAtMs > 0 && nowMs >= this.bannerExpiresAtMs) {
+      this.bannerExpiresAtMs = 0;
+      this.bannerEl?.classList.add('hidden');
     }
 
     if (this.radioBannerTimerSec > 0) {
@@ -258,6 +324,10 @@ export class UISystem implements IUISystem {
     this.minimap = null;
     this.wheels = null;
     this.modals = null;
+    this.controlsHelpEl = null;
+    this.bannerEl = null;
+    this.bannerTitleEl = null;
+    this.bannerSubEl = null;
     this.starEls.length = 0;
   }
 
@@ -428,6 +498,42 @@ export class UISystem implements IUISystem {
     this.promptEl.className = 'vice-panel vice-interaction-prompt hidden';
     root.appendChild(this.promptEl);
 
+    // Controls Guide (H)
+    this.controlsHelpEl = document.createElement('div');
+    this.controlsHelpEl.className = 'vice-panel vice-controls-help hidden';
+    const chTitle = document.createElement('div');
+    chTitle.className = 'vice-controls-title';
+    chTitle.textContent = 'Vice City Controls (H)';
+    const chList = document.createElement('div');
+    chList.className = 'vice-controls-list';
+    for (const [key, desc] of CONTROL_BINDINGS) {
+      const row = document.createElement('div');
+      row.className = 'vice-controls-item';
+      const kEl = document.createElement('span');
+      kEl.className = 'vice-controls-key';
+      kEl.textContent = key;
+      const dEl = document.createElement('span');
+      dEl.className = 'vice-controls-desc';
+      dEl.textContent = desc;
+      row.appendChild(kEl);
+      row.appendChild(dEl);
+      chList.appendChild(row);
+    }
+    this.controlsHelpEl.appendChild(chTitle);
+    this.controlsHelpEl.appendChild(chList);
+    root.appendChild(this.controlsHelpEl);
+
+    // Cinematic Center Banner
+    this.bannerEl = document.createElement('div');
+    this.bannerEl.className = 'vice-banner accent-gold hidden';
+    this.bannerTitleEl = document.createElement('div');
+    this.bannerTitleEl.className = 'vice-banner-title';
+    this.bannerSubEl = document.createElement('div');
+    this.bannerSubEl.className = 'vice-banner-sub';
+    this.bannerEl.appendChild(this.bannerTitleEl);
+    this.bannerEl.appendChild(this.bannerSubEl);
+    root.appendChild(this.bannerEl);
+
     // Modal / Wheel Overlay Backdrop
     this.overlayEl = document.createElement('div');
     this.overlayEl.className = 'vice-overlay hidden';
@@ -475,6 +581,9 @@ export class UISystem implements IUISystem {
         this.setScreen('hud');
         this.callbacks?.onResumeGame();
       },
+      onSetTimeOfDay: (hour: number) => this.extendedCallbacks?.onSetTimeOfDay(hour),
+      onSetWeather: (weather: WeatherType) => this.extendedCallbacks?.onSetWeather(weather),
+      onSaveGame: () => this.extendedCallbacks?.onSaveGame(),
     });
     if (this.weaponCatalog.length > 0) {
       this.modals.setWeaponCatalog(this.weaponCatalog);

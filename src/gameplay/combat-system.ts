@@ -39,17 +39,24 @@ interface ActiveGrenade {
 const DEFAULT_COVER_POINTS: readonly CoverPoint[] = [
   {
     id: 'ocean_drive_planter_1',
-    position: { x: 168, y: 1.0, z: 36 },
+    position: { x: 256, y: 2.0, z: 18 },
     normal: { x: 0, y: 0, z: 1 },
     heightMeters: 1.15,
     isLowCover: true,
   },
   {
     id: 'ocean_drive_wall_1',
-    position: { x: 185, y: 1.0, z: 22 },
+    position: { x: 268, y: 2.0, z: -28 },
     normal: { x: -1, y: 0, z: 0 },
     heightMeters: 1.9,
     isLowCover: false,
+  },
+  {
+    id: 'ocean_drive_wall_2',
+    position: { x: 252, y: 2.0, z: -60 },
+    normal: { x: 1, y: 0, z: 0 },
+    heightMeters: 1.25,
+    isLowCover: true,
   },
   {
     id: 'causeway_barrier_east',
@@ -67,14 +74,14 @@ const DEFAULT_COVER_POINTS: readonly CoverPoint[] = [
   },
   {
     id: 'club_malibu_pillar',
-    position: { x: 122, y: 1.0, z: -108 },
-    normal: { x: 0, y: 0, z: 1 },
+    position: { x: 246, y: 2.2, z: -96 },
+    normal: { x: 1, y: 0, z: 0 },
     heightMeters: 2.2,
     isLowCover: false,
   },
   {
     id: 'downtown_garage_wall',
-    position: { x: -244, y: 1.0, z: -63 },
+    position: { x: -244, y: 2.0, z: -63 },
     normal: { x: 1, y: 0, z: 0 },
     heightMeters: 1.25,
     isLowCover: true,

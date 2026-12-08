@@ -45,8 +45,10 @@ export class GameplaySystem implements IGameplaySystem {
   public readonly inventory: InventoryManager;
   public readonly combat: CombatSystem;
   public readonly missions: MissionManager;
+  private readonly renderEngine: IRenderEngine;
 
   public constructor(deps: GameplaySystemDeps) {
+    this.renderEngine = deps.renderEngine;
     this.protagonists = new ProtagonistManager({
       ecsWorld: deps.ecsWorld,
       eventBus: deps.eventBus,
@@ -176,6 +178,21 @@ export class GameplaySystem implements IGameplaySystem {
 
   public async saveToLocalOrCloud(): Promise<void> {
     return this.missions.saveToLocalOrCloud();
+  }
+
+  public isAllMissionsCompleted(): boolean {
+    return this.missions.isAllMissionsCompleted();
+  }
+
+  public async loadFromLocalOrCloud(): Promise<boolean> {
+    return this.missions.loadFromLocalOrCloud();
+  }
+
+  public async restAndSaveAtSafehouse(): Promise<void> {
+    return this.missions.restAndSaveAtSafehouse(() => {
+      const tod = this.renderEngine.timeOfDay;
+      this.renderEngine.setTimeOfDay((tod.hour + 6) % 24, tod.timeScale);
+    });
   }
 
   public registerVehicle(entityId: EntityId, handle: VehicleHandle): void {
