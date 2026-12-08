@@ -68,7 +68,7 @@ export class CameraController {
   private readonly shakeOffset = new THREE.Vector3();
 
   constructor(aspect = 16 / 9) {
-    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.15, 2800);
+    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.15, 3600);
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentTarget);
 
@@ -78,7 +78,7 @@ export class CameraController {
       target: { x: 0, y: 1.5, z: 0 },
       fovDeg: 62,
       near: 0.15,
-      far: 2800,
+      far: 3600,
       yawRad: 0,
       pitchRad: -0.25,
       shakeAmplitude: 0,

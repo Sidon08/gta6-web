@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { AISystem } from './ai/index.js';
+import {
+  AISystem,
+  type PedestrianRenderSnapshot,
+  type PoliceRenderSnapshot,
+  type TrafficRenderSnapshot,
+} from './ai/index.js';
 import { AudioSystem } from './audio/index.js';
 import {
   PERFORMANCE_BUDGET,
@@ -8,9 +13,11 @@ import {
   type GraphicsSettings,
   type ProtagonistId,
   type RadioStationId,
+  type SoundHandle,
   type TelemetrySnapshot,
   type Vec2,
   type Vec3,
+  type VehicleClass,
   type WeatherType,
 } from './core/contracts/index.js';
 import { ECSWorld, EventBus } from './core/ecs/index.js';
@@ -21,6 +28,7 @@ import { UISystem } from './ui/index.js';
 import type { HudStateSnapshot, MinimapMarker } from './core/contracts/ui.js';
 import {
   WorldSystem,
+  animateCharacterMesh,
   createProceduralCharacterMesh,
   createProceduralVehicleMesh,
 } from './world/index.js';
@@ -110,6 +118,53 @@ const WEATHER_HOTKEY_MAP: Record<string, WeatherType> = {
   '9': 'neon_fog',
 };
 
+const MAX_VISIBLE_TRAFFIC = 24;
+const MAX_VISIBLE_PEDESTRIANS = 32;
+const MAX_VISIBLE_POLICE_VEHICLES = 10;
+const MAX_VISIBLE_POLICE_FOOT = 6;
+
+const TRAFFIC_POOL_CLASSES: readonly VehicleClass[] = [
+  'sports_classic',
+  'supercar',
+  'muscle',
+  'sedan',
+  'suv',
+];
+
+function yawFromQuat(q: { x: number; y: number; z: number; w: number }): number {
+  return Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.z * q.z));
+}
+
+function normalizeAngleDiff(target: number, current: number): number {
+  return Math.atan2(Math.sin(target - current), Math.cos(target - current));
+}
+
+interface TrafficPoolEntry {
+  readonly mesh: THREE.Group;
+  readonly wheels: readonly THREE.Object3D[];
+}
+
+interface PoliceVehiclePoolEntry {
+  readonly mesh: THREE.Group;
+  readonly wheels: readonly THREE.Object3D[];
+  readonly sirenRed: THREE.Object3D | null;
+  readonly sirenBlue: THREE.Object3D | null;
+  soundHandle: SoundHandle | null;
+}
+
+interface PoliceFootPoolEntry {
+  readonly mesh: THREE.Group;
+  soundHandle: SoundHandle | null;
+}
+
+interface PoliceHelicopterPoolEntry {
+  readonly mesh: THREE.Group;
+  readonly rotorMain: THREE.Object3D | null;
+  readonly rotorTail: THREE.Object3D | null;
+  readonly searchlightCone: THREE.Object3D | null;
+  soundHandle: SoundHandle | null;
+}
+
 function createDummyCanvas(): HTMLCanvasElement {
   return {
     width: 1280,
@@ -150,17 +205,44 @@ export class GameRuntime {
     sirenOn: false,
   };
 
+  private readonly canvas: HTMLCanvasElement;
   private readonly preferWorkers: boolean;
   private readonly trackedEntities: EntityId[] = [];
   private readonly tmpPos = { x: 0, y: 0, z: 0 };
   private readonly tmpRot = { x: 0, y: 0, z: 0, w: 1 };
+  private readonly tmpVehPos = { x: 0, y: 0, z: 0 };
+  private readonly tmpVehRot = { x: 0, y: 0, z: 0, w: 1 };
   private readonly tmpMarkers: MinimapMarker[] = [];
   private readonly unsubscribers: Array<() => void> = [];
+
+  private readonly livingWorldGroup = new THREE.Group();
+  private readonly trafficPool: TrafficPoolEntry[] = [];
+  private readonly pedPool: THREE.Group[] = [];
+  private readonly policeVehiclePool: PoliceVehiclePoolEntry[] = [];
+  private readonly policeFootPool: PoliceFootPoolEntry[] = [];
+  private policeHelicopter: PoliceHelicopterPoolEntry | null = null;
+  private waypointPillar: THREE.Group | null = null;
+  private waypointPillarMat: THREE.MeshBasicMaterial | null = null;
+
+  private readonly selectedTrafficIdx = new Int32Array(MAX_VISIBLE_TRAFFIC);
+  private readonly selectedTrafficDist = new Float64Array(MAX_VISIBLE_TRAFFIC);
+  private readonly selectedPedIdx = new Int32Array(MAX_VISIBLE_PEDESTRIANS);
+  private readonly selectedPedDist = new Float64Array(MAX_VISIBLE_PEDESTRIANS);
+  private readonly tmpRayDir = new THREE.Vector3();
+
+  private luciaPivotGroup: THREE.Group | null = null;
+  private jasonPivotGroup: THREE.Group | null = null;
+  private luciaCharMesh: THREE.Group | null = null;
+  private jasonCharMesh: THREE.Group | null = null;
+  private luciaCarWheels: THREE.Object3D[] = [];
+  private jasonCarWheels: THREE.Object3D[] = [];
 
   private initialized = false;
   private disposed = false;
   private rafId: number | null = null;
   private accumulator = 0;
+  private elapsedSec = 0;
+  private lastPointerMoveSec = -10;
   private lastFrameTimeMs = 0;
   private lastSimTimeMs = 0;
   private lastFrameDurationMs = 16.6;
@@ -173,6 +255,7 @@ export class GameRuntime {
   private boundKeyUp: ((e: KeyboardEvent) => void) | null = null;
   private boundMouseMove: ((e: MouseEvent) => void) | null = null;
   private boundMouseDown: ((e: MouseEvent) => void) | null = null;
+  private boundContextMenu: ((e: MouseEvent) => void) | null = null;
   private boundResize: (() => void) | null = null;
 
   public constructor(options: GameRuntimeOptions = {}) {
@@ -182,6 +265,7 @@ export class GameRuntime {
         ? (document.getElementById('game-canvas') as HTMLCanvasElement | null)
         : null) ??
       createDummyCanvas();
+    this.canvas = canvas;
 
     const preferWorkers = options.preferWorkers ?? typeof Worker !== 'undefined';
     this.preferWorkers = preferWorkers;
@@ -257,11 +341,28 @@ export class GameRuntime {
     await this.ui.init();
 
     this.registerProtagonistAndVehicleMeshes();
+    this.initLivingWorldPools();
     this.setupUICallbacks();
     this.subscribeEvents();
     this.bindInputListeners();
 
+    const availableMissions = this.gameplay.getAvailableMissions();
+    const starterMission = availableMissions[0];
+    if (starterMission && this.gameplay.getActiveMission() === null) {
+      this.gameplay.startMission(starterMission.missionId);
+    }
+    this.refreshGpsRoute(this.gameplay.getActiveProtagonist().position);
+    this.ui.showNotification(
+      'Welcome to Vice City',
+      'WASD Move/Drive • Click to Look • F Enter Car • Tab Weapons • T Switch • M Map',
+      6000
+    );
+
     this.initialized = true;
+  }
+
+  public getGpsRoute(): readonly Vec3[] {
+    return this.cachedGpsRoute;
   }
 
   public startLoop(): void {
@@ -348,6 +449,8 @@ export class GameRuntime {
   }
 
   public renderInterpolated(frameDt: number, alpha: number): void {
+    this.elapsedSec += Math.min(Math.max(0, frameDt), 0.1);
+
     for (let i = 0; i < this.trackedEntities.length; i++) {
       const eid = this.trackedEntities[i];
       if (eid === undefined) continue;
@@ -356,11 +459,13 @@ export class GameRuntime {
       }
     }
 
-    this.updateCameraFollow();
+    this.syncProtagonistVisuals(frameDt);
+    this.syncLivingWorldPools(frameDt);
+    this.updateCameraFollow(frameDt, alpha);
     this.worldSystem.update(frameDt, alpha);
     this.renderEngine.render(alpha, frameDt);
     this.updateAudioFrame();
-    this.pushHudSnapshot();
+    this.pushHudSnapshot(alpha);
     this.ui.update(frameDt, alpha);
   }
 
@@ -374,6 +479,7 @@ export class GameRuntime {
     }
 
     this.unbindInputListeners();
+    this.disposeLivingWorldPools();
     for (let i = 0; i < this.unsubscribers.length; i++) {
       const unsub = this.unsubscribers[i];
       if (unsub) unsub();
@@ -395,22 +501,481 @@ export class GameRuntime {
     const lucia = this.gameplay.getProtagonist('lucia');
     const jason = this.gameplay.getProtagonist('jason');
 
+    const luciaPivot = new THREE.Group();
     const luciaMesh = createProceduralCharacterMesh('lucia');
+    luciaMesh.position.y = -0.89;
+    luciaPivot.add(luciaMesh);
+    this.luciaPivotGroup = luciaPivot;
+    this.luciaCharMesh = luciaMesh;
+    this.renderEngine.registerEntityMesh(lucia.entityId, luciaPivot);
+    this.trackedEntities.push(lucia.entityId);
+
+    const jasonPivot = new THREE.Group();
     const jasonMesh = createProceduralCharacterMesh('jason');
-    this.renderEngine.registerEntityMesh(lucia.entityId, luciaMesh);
-    this.renderEngine.registerEntityMesh(jason.entityId, jasonMesh);
-    this.trackedEntities.push(lucia.entityId, jason.entityId);
+    jasonMesh.position.y = -0.89;
+    jasonPivot.add(jasonMesh);
+    this.jasonPivotGroup = jasonPivot;
+    this.jasonCharMesh = jasonMesh;
+    this.renderEngine.registerEntityMesh(jason.entityId, jasonPivot);
+    this.trackedEntities.push(jason.entityId);
 
     if (lucia.personalVehicleEntityId !== null) {
+      const carPivot = new THREE.Group();
       const luciaCar = createProceduralVehicleMesh('sports_classic', 0xff2e97);
-      this.renderEngine.registerEntityMesh(lucia.personalVehicleEntityId, luciaCar);
+      luciaCar.position.y = -0.62;
+      carPivot.add(luciaCar);
+      this.luciaCarWheels = this.extractWheels(luciaCar);
+      this.renderEngine.registerEntityMesh(lucia.personalVehicleEntityId, carPivot);
       this.trackedEntities.push(lucia.personalVehicleEntityId);
     }
 
     if (jason.personalVehicleEntityId !== null) {
+      const carPivot = new THREE.Group();
       const jasonCar = createProceduralVehicleMesh('muscle', 0x00d9ff);
-      this.renderEngine.registerEntityMesh(jason.personalVehicleEntityId, jasonCar);
+      jasonCar.position.y = -0.68;
+      carPivot.add(jasonCar);
+      this.jasonCarWheels = this.extractWheels(jasonCar);
+      this.renderEngine.registerEntityMesh(jason.personalVehicleEntityId, carPivot);
       this.trackedEntities.push(jason.personalVehicleEntityId);
+    }
+  }
+
+  private extractWheels(vehicleMesh: THREE.Object3D): THREE.Object3D[] {
+    const wheels: THREE.Object3D[] = [];
+    for (let i = 0; i < 4; i++) {
+      const w = vehicleMesh.getObjectByName(`wheel_${i}`);
+      if (w) wheels.push(w);
+    }
+    return wheels;
+  }
+
+  private initLivingWorldPools(): void {
+    this.livingWorldGroup.name = 'living_world_pools';
+
+    for (let i = 0; i < MAX_VISIBLE_TRAFFIC; i++) {
+      const vc = TRAFFIC_POOL_CLASSES[i % TRAFFIC_POOL_CLASSES.length] ?? 'sedan';
+      const mesh = createProceduralVehicleMesh(vc, 100 + i * 37);
+      mesh.visible = false;
+      this.livingWorldGroup.add(mesh);
+      this.trafficPool.push({ mesh, wheels: this.extractWheels(mesh) });
+    }
+
+    for (let i = 0; i < MAX_VISIBLE_PEDESTRIANS; i++) {
+      const mesh = createProceduralCharacterMesh('pedestrian', 1000 + i * 29);
+      mesh.visible = false;
+      this.livingWorldGroup.add(mesh);
+      this.pedPool.push(mesh);
+    }
+
+    for (let i = 0; i < MAX_VISIBLE_POLICE_VEHICLES; i++) {
+      const vc = i % 3 === 0 ? 'police_interceptor' : 'police_cruiser';
+      const mesh = createProceduralVehicleMesh(vc, 500 + i);
+      mesh.visible = false;
+      this.livingWorldGroup.add(mesh);
+      this.policeVehiclePool.push({
+        mesh,
+        wheels: this.extractWheels(mesh),
+        sirenRed: mesh.getObjectByName('siren_red') ?? null,
+        sirenBlue: mesh.getObjectByName('siren_blue') ?? null,
+        soundHandle: null,
+      });
+    }
+
+    for (let i = 0; i < MAX_VISIBLE_POLICE_FOOT; i++) {
+      const mesh = createProceduralCharacterMesh('police_officer', 700 + i);
+      mesh.visible = false;
+      this.livingWorldGroup.add(mesh);
+      this.policeFootPool.push({ mesh, soundHandle: null });
+    }
+
+    const heliMesh = createProceduralVehicleMesh('helicopter', 900);
+    heliMesh.visible = false;
+    this.livingWorldGroup.add(heliMesh);
+    this.policeHelicopter = {
+      mesh: heliMesh,
+      rotorMain: heliMesh.getObjectByName('rotor_main') ?? null,
+      rotorTail: heliMesh.getObjectByName('rotor_tail') ?? null,
+      searchlightCone: heliMesh.getObjectByName('searchlight_cone') ?? null,
+      soundHandle: null,
+    };
+
+    const pillar = new THREE.Group();
+    pillar.name = 'gps_waypoint_pillar';
+    const pillarMat = new THREE.MeshBasicMaterial({
+      color: 0xff2e97,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.75, 28, 12, 1, true), pillarMat);
+    beam.position.y = 14;
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(1.1, 1.55, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0x00f0ff,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    ring.rotation.x = -Math.PI * 0.5;
+    ring.position.y = 0.08;
+    pillar.add(beam, ring);
+    pillar.visible = false;
+    this.livingWorldGroup.add(pillar);
+    this.waypointPillar = pillar;
+    this.waypointPillarMat = pillarMat;
+
+    this.renderEngine.getScene().add(this.livingWorldGroup);
+  }
+
+  private disposeLivingWorldPools(): void {
+    for (let i = 0; i < this.policeVehiclePool.length; i++) {
+      const slot = this.policeVehiclePool[i];
+      if (slot && slot.soundHandle !== null) {
+        this.audio.stopSound(slot.soundHandle);
+        slot.soundHandle = null;
+      }
+    }
+    for (let i = 0; i < this.policeFootPool.length; i++) {
+      const slot = this.policeFootPool[i];
+      if (slot && slot.soundHandle !== null) {
+        this.audio.stopSound(slot.soundHandle);
+        slot.soundHandle = null;
+      }
+    }
+    if (this.policeHelicopter && this.policeHelicopter.soundHandle !== null) {
+      this.audio.stopSound(this.policeHelicopter.soundHandle);
+      this.policeHelicopter.soundHandle = null;
+    }
+    this.renderEngine.getScene().remove(this.livingWorldGroup);
+    this.livingWorldGroup.clear();
+    this.trafficPool.length = 0;
+    this.pedPool.length = 0;
+    this.policeVehiclePool.length = 0;
+    this.policeFootPool.length = 0;
+    this.policeHelicopter = null;
+    this.waypointPillar = null;
+    this.waypointPillarMat = null;
+  }
+
+  private syncProtagonistVisuals(frameDt: number): void {
+    const activeId = this.gameplay.activeProtagonistId;
+    const activeVeh = this.gameplay.protagonists.getActiveVehicleHandle();
+    const inVehicle = activeVeh !== null;
+
+    if (this.luciaPivotGroup) {
+      this.luciaPivotGroup.visible = !(activeId === 'lucia' && inVehicle);
+    }
+    if (this.jasonPivotGroup) {
+      this.jasonPivotGroup.visible = !(activeId === 'jason' && inVehicle);
+    }
+
+    const luciaHandle = this.gameplay.protagonists.getCharacterHandle('lucia');
+    const luciaState = luciaHandle !== null ? this.physics.getCharacterState(luciaHandle) : null;
+    if (this.luciaCharMesh) {
+      const speed = luciaState ? Math.hypot(luciaState.velocity.x, luciaState.velocity.z) : 0;
+      animateCharacterMesh(this.luciaCharMesh, speed, this.elapsedSec);
+    }
+
+    const jasonHandle = this.gameplay.protagonists.getCharacterHandle('jason');
+    const jasonState = jasonHandle !== null ? this.physics.getCharacterState(jasonHandle) : null;
+    if (this.jasonCharMesh) {
+      const speed = jasonState ? Math.hypot(jasonState.velocity.x, jasonState.velocity.z) : 0;
+      animateCharacterMesh(this.jasonCharMesh, speed, this.elapsedSec);
+    }
+
+    const luciaVehHandle = this.gameplay.getProtagonist('lucia').personalVehicleHandle;
+    const luciaVehTel = luciaVehHandle !== null ? this.physics.getVehicleTelemetry(luciaVehHandle) : null;
+    if (luciaVehTel) {
+      const spin = ((luciaVehTel.speedKmh / 3.6) / 0.35) * frameDt;
+      for (let i = 0; i < this.luciaCarWheels.length; i++) {
+        const w = this.luciaCarWheels[i];
+        if (w) w.rotation.x += spin;
+      }
+    }
+
+    const jasonVehHandle = this.gameplay.getProtagonist('jason').personalVehicleHandle;
+    const jasonVehTel = jasonVehHandle !== null ? this.physics.getVehicleTelemetry(jasonVehHandle) : null;
+    if (jasonVehTel) {
+      const spin = ((jasonVehTel.speedKmh / 3.6) / 0.37) * frameDt;
+      for (let i = 0; i < this.jasonCarWheels.length; i++) {
+        const w = this.jasonCarWheels[i];
+        if (w) w.rotation.x += spin;
+      }
+    }
+  }
+
+  private selectNearestTraffic(
+    snapshots: readonly TrafficRenderSnapshot[],
+    px: number,
+    pz: number
+  ): number {
+    let count = 0;
+    const maxCount = MAX_VISIBLE_TRAFFIC;
+    for (let i = 0; i < snapshots.length; i++) {
+      const s = snapshots[i];
+      if (!s) continue;
+      const dx = s.position.x - px;
+      const dz = s.position.z - pz;
+      const distSq = dx * dx + dz * dz;
+      if (count < maxCount) {
+        this.selectedTrafficIdx[count] = i;
+        this.selectedTrafficDist[count] = distSq;
+        count++;
+      } else {
+        let worstPos = 0;
+        let worstDist = this.selectedTrafficDist[0] ?? 0;
+        for (let k = 1; k < maxCount; k++) {
+          const d = this.selectedTrafficDist[k] ?? 0;
+          if (d > worstDist) {
+            worstDist = d;
+            worstPos = k;
+          }
+        }
+        if (distSq < worstDist) {
+          this.selectedTrafficIdx[worstPos] = i;
+          this.selectedTrafficDist[worstPos] = distSq;
+        }
+      }
+    }
+    return count;
+  }
+
+  private selectNearestPedestrians(
+    snapshots: readonly PedestrianRenderSnapshot[],
+    px: number,
+    pz: number
+  ): number {
+    let count = 0;
+    const maxCount = MAX_VISIBLE_PEDESTRIANS;
+    for (let i = 0; i < snapshots.length; i++) {
+      const s = snapshots[i];
+      if (!s) continue;
+      const dx = s.position.x - px;
+      const dz = s.position.z - pz;
+      const distSq = dx * dx + dz * dz;
+      if (count < maxCount) {
+        this.selectedPedIdx[count] = i;
+        this.selectedPedDist[count] = distSq;
+        count++;
+      } else {
+        let worstPos = 0;
+        let worstDist = this.selectedPedDist[0] ?? 0;
+        for (let k = 1; k < maxCount; k++) {
+          const d = this.selectedPedDist[k] ?? 0;
+          if (d > worstDist) {
+            worstDist = d;
+            worstPos = k;
+          }
+        }
+        if (distSq < worstDist) {
+          this.selectedPedIdx[worstPos] = i;
+          this.selectedPedDist[worstPos] = distSq;
+        }
+      }
+    }
+    return count;
+  }
+
+  private syncLivingWorldPools(frameDt: number): void {
+    const active = this.gameplay.getActiveProtagonist();
+    const px = active.position.x;
+    const pz = active.position.z;
+
+    // 1. Traffic pool
+    const trafficSnaps = this.ai.getTrafficRenderSnapshot();
+    const trafficCount = this.selectNearestTraffic(trafficSnaps, px, pz);
+    for (let i = 0; i < this.trafficPool.length; i++) {
+      const slot = this.trafficPool[i];
+      if (!slot) continue;
+      if (i < trafficCount) {
+        const snap = trafficSnaps[this.selectedTrafficIdx[i] ?? 0];
+        if (!snap) {
+          slot.mesh.visible = false;
+          continue;
+        }
+        const groundY = this.worldSystem.getGroundHeightAt(snap.position.x, snap.position.z);
+        slot.mesh.visible = true;
+        slot.mesh.position.set(snap.position.x, groundY, snap.position.z);
+        slot.mesh.rotation.set(0, snap.headingRad, 0);
+        const wheelSpin = (snap.speedMs / 0.36) * frameDt;
+        for (let w = 0; w < slot.wheels.length; w++) {
+          const wheel = slot.wheels[w];
+          if (wheel) wheel.rotation.x += wheelSpin;
+        }
+      } else {
+        slot.mesh.visible = false;
+      }
+    }
+
+    // 2. Pedestrian pool
+    const pedSnaps = this.ai.getPedestrianRenderSnapshot();
+    const pedCount = this.selectNearestPedestrians(pedSnaps, px, pz);
+    for (let i = 0; i < this.pedPool.length; i++) {
+      const mesh = this.pedPool[i];
+      if (!mesh) continue;
+      if (i < pedCount) {
+        const snap = pedSnaps[this.selectedPedIdx[i] ?? 0];
+        if (!snap) {
+          mesh.visible = false;
+          continue;
+        }
+        const groundY = this.worldSystem.getGroundHeightAt(snap.position.x, snap.position.z);
+        mesh.visible = true;
+        mesh.position.set(snap.position.x, groundY, snap.position.z);
+        mesh.rotation.set(0, snap.headingRad, 0);
+        animateCharacterMesh(mesh, snap.speedMs, this.elapsedSec);
+      } else {
+        mesh.visible = false;
+      }
+    }
+
+    // 3. Police units (cruisers, interceptors, foot officers, 5* helicopter + Doppler sirens)
+    const policeSnaps = this.ai.getPoliceRenderSnapshot();
+    let vehIdx = 0;
+    let footIdx = 0;
+    let heliSnap: PoliceRenderSnapshot | null = null;
+    const flashPhase = Math.floor(this.elapsedSec * 12) % 2 === 0;
+
+    for (let i = 0; i < policeSnaps.length; i++) {
+      const snap = policeSnaps[i];
+      if (!snap) continue;
+      if (snap.unitType === 'police_helicopter') {
+        heliSnap = snap;
+      } else if (snap.unitType === 'foot_officer') {
+        const slot = this.policeFootPool[footIdx];
+        if (slot) {
+          const groundY = this.worldSystem.getGroundHeightAt(snap.position.x, snap.position.z);
+          slot.mesh.visible = true;
+          slot.mesh.position.set(snap.position.x, groundY, snap.position.z);
+          slot.mesh.rotation.set(0, snap.headingRad, 0);
+          animateCharacterMesh(slot.mesh, snap.speedMs, this.elapsedSec);
+          footIdx++;
+        }
+      } else {
+        const slot = this.policeVehiclePool[vehIdx];
+        if (slot) {
+          const groundY = this.worldSystem.getGroundHeightAt(snap.position.x, snap.position.z);
+          slot.mesh.visible = true;
+          slot.mesh.position.set(snap.position.x, groundY, snap.position.z);
+          slot.mesh.rotation.set(0, snap.headingRad, 0);
+          const wheelSpin = (snap.speedMs / 0.36) * frameDt;
+          for (let w = 0; w < slot.wheels.length; w++) {
+            const wheel = slot.wheels[w];
+            if (wheel) wheel.rotation.x += wheelSpin;
+          }
+          if (slot.sirenRed) slot.sirenRed.visible = !snap.sirenActive || flashPhase;
+          if (slot.sirenBlue) slot.sirenBlue.visible = !snap.sirenActive || !flashPhase;
+
+          if (snap.sirenActive) {
+            const vel: Vec3 = {
+              x: Math.sin(snap.headingRad) * snap.speedMs,
+              y: 0,
+              z: Math.cos(snap.headingRad) * snap.speedMs,
+            };
+            if (slot.soundHandle === null) {
+              slot.soundHandle = this.audio.playSpatialSound({
+                soundId: 'police_siren',
+                category: 'sfx',
+                position: snap.position,
+                velocity: vel,
+                volume: 0.45,
+                loop: true,
+                refDistanceMeters: 12,
+                maxDistanceMeters: 180,
+                enableDoppler: true,
+              });
+            } else {
+              this.audio.updateSpatialSound(slot.soundHandle, snap.position, vel);
+            }
+          } else if (slot.soundHandle !== null) {
+            this.audio.stopSound(slot.soundHandle);
+            slot.soundHandle = null;
+          }
+          vehIdx++;
+        }
+      }
+    }
+
+    for (let i = vehIdx; i < this.policeVehiclePool.length; i++) {
+      const slot = this.policeVehiclePool[i];
+      if (!slot) continue;
+      slot.mesh.visible = false;
+      if (slot.soundHandle !== null) {
+        this.audio.stopSound(slot.soundHandle);
+        slot.soundHandle = null;
+      }
+    }
+    for (let i = footIdx; i < this.policeFootPool.length; i++) {
+      const slot = this.policeFootPool[i];
+      if (!slot) continue;
+      slot.mesh.visible = false;
+      if (slot.soundHandle !== null) {
+        this.audio.stopSound(slot.soundHandle);
+        slot.soundHandle = null;
+      }
+    }
+
+    if (this.policeHelicopter) {
+      const heli = this.policeHelicopter;
+      if (heliSnap) {
+        heli.mesh.visible = true;
+        heli.mesh.position.set(heliSnap.position.x, heliSnap.position.y, heliSnap.position.z);
+        heli.mesh.rotation.set(0, heliSnap.headingRad, 0);
+        if (heli.rotorMain) heli.rotorMain.rotation.y += frameDt * 24;
+        if (heli.rotorTail) heli.rotorTail.rotation.x += frameDt * 32;
+        if (heli.searchlightCone && heliSnap.searchlightTarget) {
+          const dx = heliSnap.searchlightTarget.x - heliSnap.position.x;
+          const dy = heliSnap.searchlightTarget.y - heliSnap.position.y;
+          const dz = heliSnap.searchlightTarget.z - heliSnap.position.z;
+          const horiz = Math.hypot(dx, dz) || 1;
+          heli.searchlightCone.rotation.x = Math.atan2(horiz, -dy) * 0.45;
+        }
+        if (heli.soundHandle === null) {
+          heli.soundHandle = this.audio.playSpatialSound({
+            soundId: 'helicopter_rotor',
+            category: 'sfx',
+            position: heliSnap.position,
+            volume: 0.5,
+            loop: true,
+            refDistanceMeters: 20,
+            maxDistanceMeters: 240,
+            enableDoppler: true,
+          });
+        } else {
+          this.audio.updateSpatialSound(heli.soundHandle, heliSnap.position);
+        }
+      } else {
+        heli.mesh.visible = false;
+        if (heli.soundHandle !== null) {
+          this.audio.stopSound(heli.soundHandle);
+          heli.soundHandle = null;
+        }
+      }
+    }
+
+    // 4. Waypoint / Mission target glowing 3D pillar
+    if (this.waypointPillar) {
+      const mission = this.gameplay.getActiveMission();
+      const targetPos =
+        this.ui.waypoint !== null
+          ? { x: this.ui.waypoint.x, y: 0, z: this.ui.waypoint.y }
+          : mission?.currentObjective?.targetPosition ?? null;
+      if (targetPos) {
+        const groundY = this.worldSystem.getGroundHeightAt(targetPos.x, targetPos.z);
+        this.waypointPillar.visible = true;
+        this.waypointPillar.position.set(targetPos.x, groundY, targetPos.z);
+        const pulse = 1 + Math.sin(this.elapsedSec * 4.5) * 0.14;
+        this.waypointPillar.scale.set(pulse, 1, pulse);
+        if (this.waypointPillarMat) {
+          this.waypointPillarMat.opacity = 0.34 + Math.sin(this.elapsedSec * 4.5) * 0.12;
+        }
+      } else {
+        this.waypointPillar.visible = false;
+      }
     }
   }
 
@@ -449,11 +1014,28 @@ export class GameRuntime {
     }
   }
 
-  private updateCameraFollow(): void {
+  private updateCameraFollow(frameDt: number, alpha: number): void {
     if (this.gameplay.isSwitchingProtagonist) return;
 
     const active = this.gameplay.getActiveProtagonist();
-    const inVehicle = this.gameplay.protagonists.getActiveVehicleHandle() !== null;
+    const activeVeh = this.gameplay.protagonists.getActiveVehicleHandle();
+    const inVehicle = activeVeh !== null;
+
+    // Smooth GTA-style vehicle chase camera alignment when pointer has been idle > 0.4s
+    if (
+      inVehicle &&
+      active.personalVehicleEntityId !== null &&
+      this.elapsedSec - this.lastPointerMoveSec > 0.4
+    ) {
+      const vehEid = active.personalVehicleEntityId;
+      if (this.ecsWorld.getInterpolatedTransform(vehEid, alpha, this.tmpVehPos, this.tmpVehRot)) {
+        const vehYaw = yawFromQuat(this.tmpVehRot);
+        const diff = normalizeAngleDiff(vehYaw, this.input.cameraYawRad);
+        const blend = 1 - Math.exp(-3.4 * Math.min(frameDt, 0.1));
+        this.input.cameraYawRad += diff * blend;
+      }
+    }
+
     const yaw = this.input.cameraYawRad;
     const pitch = this.input.cameraPitchRad;
 
@@ -536,7 +1118,7 @@ export class GameRuntime {
     this.cachedGpsRoute = this.ai.roadGraph.findPathAStar(origin, targetPos);
   }
 
-  private pushHudSnapshot(): void {
+  private pushHudSnapshot(alpha: number): void {
     const active = this.gameplay.getActiveProtagonist();
     const otherId: ProtagonistId = active.id === 'lucia' ? 'jason' : 'lucia';
     const other = this.gameplay.getProtagonist(otherId);
@@ -632,6 +1214,27 @@ export class GameRuntime {
       rendererBackend: this.renderEngine.backend,
     };
 
+    let playerHeadingRad = this.input.cameraYawRad;
+    if (activeVeh !== null && active.personalVehicleEntityId !== null) {
+      if (
+        this.ecsWorld.getInterpolatedTransform(
+          active.personalVehicleEntityId,
+          alpha,
+          this.tmpVehPos,
+          this.tmpVehRot
+        )
+      ) {
+        playerHeadingRad = yawFromQuat(this.tmpVehRot);
+      }
+    } else if (charState) {
+      const speedXZ = Math.hypot(charState.velocity.x, charState.velocity.z);
+      if (speedXZ > 0.25) {
+        playerHeadingRad = Math.atan2(charState.velocity.x, charState.velocity.z);
+      } else {
+        playerHeadingRad = yawFromQuat(charState.rotation);
+      }
+    }
+
     const snapshot: HudStateSnapshot = {
       protagonistId: active.id,
       protagonistName: active.displayName,
@@ -646,7 +1249,7 @@ export class GameRuntime {
       wantedCooldownProgress: wanted.cooldownProgress,
       lastKnownPosition: wanted.lastKnownPosition,
       playerPosition: active.position,
-      playerHeadingRad: this.input.cameraYawRad,
+      playerHeadingRad,
       cameraYawRad: this.input.cameraYawRad,
       vehicleTelemetry: vehTelemetry,
       inventory,
@@ -797,7 +1400,8 @@ export class GameRuntime {
       this.handleKeyUp(e);
     };
     this.boundMouseMove = (e: MouseEvent) => {
-      if (document.pointerLockElement !== null || (e.buttons & 1) !== 0) {
+      if (document.pointerLockElement !== null || (e.buttons & 1) !== 0 || (e.buttons & 2) !== 0) {
+        this.lastPointerMoveSec = this.elapsedSec;
         this.input.cameraYawRad -= e.movementX * 0.0032;
         this.input.cameraPitchRad = Math.max(
           -0.35,
@@ -807,14 +1411,61 @@ export class GameRuntime {
     };
     this.boundMouseDown = (e: MouseEvent) => {
       void this.audio.unlockAudioContext();
-      if (e.button === 0 && this.ui.activeScreen === 'hud') {
+      if (e.button !== 0 || this.ui.activeScreen !== 'hud') {
+        return;
+      }
+      // First click on canvas engages pointer lock without firing an accidental shot
+      const targetEl = e.target as Node | null;
+      if (
+        document.pointerLockElement !== this.canvas &&
+        (e.buttons & 2) === 0 &&
+        (targetEl === this.canvas || targetEl === document.body)
+      ) {
+        try {
+          this.canvas.requestPointerLock?.();
+        } catch {
+          // Ignore if pointer lock is blocked
+        }
+        return;
+      }
+
+      if (document.pointerLockElement === this.canvas || (e.buttons & 2) !== 0) {
         const cam = this.renderEngine.getCamera();
-        const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion).normalize();
+        this.tmpRayDir.set(0, 0, -1).applyQuaternion(cam.quaternion).normalize();
         const active = this.gameplay.getActiveProtagonist();
-        this.gameplay.fireActiveWeapon(
-          { x: active.position.x, y: active.position.y + 1.45, z: active.position.z },
-          { x: dir.x, y: dir.y, z: dir.z }
-        );
+        const muzzlePos: Vec3 = {
+          x: active.position.x + this.tmpRayDir.x * 0.65,
+          y: active.position.y + 1.45,
+          z: active.position.z + this.tmpRayDir.z * 0.65,
+        };
+        const dirVec: Vec3 = {
+          x: this.tmpRayDir.x,
+          y: this.tmpRayDir.y,
+          z: this.tmpRayDir.z,
+        };
+        if (this.gameplay.fireActiveWeapon(muzzlePos, dirVec)) {
+          const hit = this.physics.raycastSyncCached({
+            origin: muzzlePos,
+            direction: dirVec,
+            maxDistanceMeters: 85,
+            collisionMask: 0xffffffff,
+            ignoreEntityId: active.entityId,
+          });
+          const endPoint: Vec3 = hit.hit
+            ? hit.point
+            : {
+                x: muzzlePos.x + dirVec.x * 75,
+                y: muzzlePos.y + dirVec.y * 75,
+                z: muzzlePos.z + dirVec.z * 75,
+              };
+          this.renderEngine.spawnTracer(muzzlePos, endPoint);
+          this.renderEngine.spawnMuzzleFlash(muzzlePos);
+        }
+      }
+    };
+    this.boundContextMenu = (e: MouseEvent) => {
+      if (this.ui.activeScreen === 'hud') {
+        e.preventDefault();
       }
     };
     this.boundResize = () => {
@@ -825,6 +1476,7 @@ export class GameRuntime {
     window.addEventListener('keyup', this.boundKeyUp);
     window.addEventListener('mousemove', this.boundMouseMove);
     window.addEventListener('mousedown', this.boundMouseDown);
+    window.addEventListener('contextmenu', this.boundContextMenu);
     window.addEventListener('resize', this.boundResize);
   }
 
@@ -834,6 +1486,7 @@ export class GameRuntime {
     if (this.boundKeyUp) window.removeEventListener('keyup', this.boundKeyUp);
     if (this.boundMouseMove) window.removeEventListener('mousemove', this.boundMouseMove);
     if (this.boundMouseDown) window.removeEventListener('mousedown', this.boundMouseDown);
+    if (this.boundContextMenu) window.removeEventListener('contextmenu', this.boundContextMenu);
     if (this.boundResize) window.removeEventListener('resize', this.boundResize);
   }
 

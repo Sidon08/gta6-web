@@ -513,13 +513,21 @@ export class ProceduralMaterialPalette {
     if (!mat) {
       const tex = this.getTextureSet(kind, seed);
       const isGlass = kind === 'downtown_glass';
+      const isArtDeco = kind.startsWith('art_deco_');
+      const palette = MATERIAL_PALETTES[kind];
+      const pastelTint = new THREE.Color(
+        palette.baseRgb[0] / 255,
+        palette.baseRgb[1] / 255,
+        palette.baseRgb[2] / 255
+      );
       mat = new THREE.MeshStandardMaterial({
         map: tex.map,
         normalMap: tex.normalMap,
         roughnessMap: tex.roughnessMap,
         metalnessMap: tex.metalnessMap,
-        roughness: isGlass ? 0.14 : 0.85,
-        metalness: isGlass ? 0.85 : 0.15,
+        roughness: isGlass ? 0.14 : isArtDeco ? 0.62 : 0.85,
+        metalness: isGlass ? 0.85 : isArtDeco ? 0.08 : 0.15,
+        ...(isArtDeco ? { emissive: pastelTint, emissiveIntensity: 0.14 } : {}),
       });
       this.materials.set(key, mat);
     }

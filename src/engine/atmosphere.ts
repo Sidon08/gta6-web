@@ -292,8 +292,10 @@ export class AtmosphereController {
   // Fog
   public readonly fog: THREE.FogExp2;
 
-  // SkyDome
+  // SkyDome & Sun/Moon Disc
   private skyMesh: THREE.Mesh;
+  private readonly sunDiscMesh: THREE.Mesh;
+  private readonly sunDiscMaterial: THREE.MeshBasicMaterial;
   private skyShaderUniforms: {
     uZenithColor: { value: THREE.Color };
     uMidColor: { value: THREE.Color };
@@ -412,16 +414,31 @@ export class AtmosphereController {
     this.lightningLight.position.set(40, 120, -30);
     this.scene.add(this.lightningLight);
 
-    // Hemisphere + ambient fill
-    this.hemiLight = new THREE.HemisphereLight(0x72dfee, 0x52483b, 1.0);
+    // Hemisphere + ambient fill (brightened for vibrant WebGPU PBR materials)
+    this.hemiLight = new THREE.HemisphereLight(0x72dfee, 0x6b5c4d, 1.32);
     this.scene.add(this.hemiLight);
 
-    this.ambientLight = new THREE.AmbientLight(0x3a4a6b, 0.35);
+    this.ambientLight = new THREE.AmbientLight(0x6b5a7a, 0.58);
     this.scene.add(this.ambientLight);
 
-    // SkyDome
+    // SkyDome & glowing Sun/Moon disc
     this.skyMesh = this.createSkyDome();
     this.scene.add(this.skyMesh);
+
+    const discGeo = new THREE.CircleGeometry(85, 32);
+    this.sunDiscMaterial = new THREE.MeshBasicMaterial({
+      color: 0xffc87a,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      fog: false,
+      toneMapped: false,
+    });
+    this.sunDiscMesh = new THREE.Mesh(discGeo, this.sunDiscMaterial);
+    this.sunDiscMesh.name = 'vice_city_sun_disc';
+    this.sunDiscMesh.frustumCulled = false;
+    this.sunDiscMesh.renderOrder = -9;
+    this.scene.add(this.sunDiscMesh);
 
     // GPU-Instanced Rain Particles
     const rainGeo = new THREE.BoxGeometry(0.018, 0.72, 0.018);
@@ -451,7 +468,7 @@ export class AtmosphereController {
   }
 
   private createSkyDome(): THREE.Mesh {
-    const geometry = new THREE.SphereGeometry(2400, 32, 20);
+    const geometry = new THREE.SphereGeometry(1750, 48, 32);
     if (!this.isWebGPU) {
       this.skyShaderUniforms = {
         uZenithColor: { value: new THREE.Color(0x0077b6) },
@@ -882,14 +899,30 @@ export class AtmosphereController {
 
     this.hemiLight.color.copy(prev.hemiSky).lerp(next.hemiSky, st);
     this.hemiLight.groundColor.copy(prev.hemiGround).lerp(next.hemiGround, st);
-    this.hemiLight.intensity = hemiIntensity;
+    this.hemiLight.intensity = hemiIntensity * 1.32;
+
+    this.ambientLight.color
+      .copy(this.currentHorizonColor)
+      .lerp(this.currentMidColor, 0.45);
+    this.ambientLight.intensity = isNight ? 0.45 : 0.58;
 
     this.fog.color.copy(this.currentFogColor);
     this.fog.density = this.currentFogDensity;
     this.scene.background = this.currentFogColor;
 
-    // Sync SkyDome
+    // Sync SkyDome & Sun/Moon Disc
     this.skyMesh.position.copy(cameraPos);
+    this.sunDiscMesh.position.copy(cameraPos).addScaledVector(this.sunDirection, 1600);
+    this.sunDiscMesh.lookAt(cameraPos);
+    const discScale = isNight ? 0.62 : lerp(1.16, 0.94, clamp01(this.sunDirection.y));
+    this.sunDiscMesh.scale.setScalar(discScale);
+    if (isNight) {
+      this.sunDiscMaterial.color.setHex(0xcfe0ff);
+    } else {
+      this.sunDiscMaterial.color.copy(this.currentSunColor).lerp(this.currentHorizonColor, 0.25);
+    }
+    this.sunDiscMaterial.opacity = 0.95 * (1 - this.currentRainIntensity * 0.85);
+
     const nightFactor = isNight ? 1.0 : clamp01(1.0 - (sunElev + 0.1) * 3.0);
     if (this.skyShaderUniforms) {
       this.skyShaderUniforms.uZenithColor.value.copy(this.currentZenithColor);
@@ -902,7 +935,7 @@ export class AtmosphereController {
       this.lastSkyVertexUpdateHour = hour;
       const posAttr = this.skyMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
       for (let i = 0; i < posAttr.count; i++) {
-        const yNorm = clamp01(posAttr.getY(i) / 2400);
+        const yNorm = clamp01(posAttr.getY(i) / 1750);
         this.tempColor.copy(this.currentHorizonColor);
         if (yNorm < 0.28) {
           this.tempColor.lerp(this.currentMidColor, yNorm / 0.28);
@@ -1029,6 +1062,7 @@ export class AtmosphereController {
     this.scene.remove(
       this.rainMesh,
       this.skyMesh,
+      this.sunDiscMesh,
       this.sunLight,
       this.sunLight.target,
       this.lightningLight,
@@ -1038,6 +1072,8 @@ export class AtmosphereController {
 
     this.rainMesh.geometry.dispose();
     this.rainMaterial.dispose();
+    this.sunDiscMesh.geometry.dispose();
+    this.sunDiscMaterial.dispose();
     this.skyMesh.geometry.dispose();
     if (Array.isArray(this.skyMesh.material)) {
       for (const m of this.skyMesh.material) m.dispose();

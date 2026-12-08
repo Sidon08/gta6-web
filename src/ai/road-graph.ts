@@ -405,10 +405,10 @@ export class RoadGraph implements IRoadGraph {
     let nextNodeId = 1;
     const nextEdgeId = { value: 1 };
 
-    const zRows = [-480, -320, -160, 0, 160, 320, 480] as const;
+    const zRows = [-576, -384, -192, 0, 192, 384, 576] as const;
 
-    // 1. Downtown Vice Island Grid (X in [-640, -160])
-    const downtownXs = [-640, -480, -320, -160] as const;
+    // 1. Downtown Vice Island Grid (X in [-620, -240] matching VICE_ROAD_LAYOUT)
+    const downtownXs = [-620, -430, -240] as const;
     const downtownGrid: RoadNodeId[][] = [];
 
     for (let xi = 0; xi < downtownXs.length; xi++) {
@@ -417,14 +417,13 @@ export class RoadGraph implements IRoadGraph {
       for (let zi = 0; zi < zRows.length; zi++) {
         const z = zRows[zi]!;
         const isInteriorIntersection = zi > 0 && zi < zRows.length - 1 && xi > 0;
-        const isCornerOrT = true;
         const hasLight =
-          isInteriorIntersection || (x === -160 && (z === -320 || z === 0 || z === 320));
-        const phaseOffset = ((xi * 4.5 + zi * 3.0) % FULL_CYCLE_SECONDS);
+          isInteriorIntersection || (x === -240 && (z === -384 || z === 0 || z === 384));
+        const phaseOffset = (xi * 4.5 + zi * 3.0) % FULL_CYCLE_SECONDS;
         const node = this.addNode(
           nextNodeId++,
-          { x, y: 0, z },
-          isCornerOrT,
+          { x, y: 2, z },
+          true,
           hasLight,
           phaseOffset
         );
@@ -436,9 +435,9 @@ export class RoadGraph implements IRoadGraph {
     // Downtown N-S avenues & E-W cross-streets
     for (let xi = 0; xi < downtownXs.length; xi++) {
       const x = downtownXs[xi]!;
-      const isBayfrontHwy = x === -160;
-      const isWestRing = x === -640;
-      const lanes = isBayfrontHwy || x === -320 ? 2 : 1;
+      const isBayfrontHwy = x === -240;
+      const isWestRing = x === -620;
+      const lanes = isBayfrontHwy || x === -430 ? 2 : 1;
       const speed = isBayfrontHwy ? 80 : isWestRing ? 75 : 55;
       for (let zi = 0; zi < zRows.length - 1; zi++) {
         this.addTwoWayRoad(
@@ -455,7 +454,7 @@ export class RoadGraph implements IRoadGraph {
 
     for (let zi = 0; zi < zRows.length; zi++) {
       const z = zRows[zi]!;
-      const isArtery = z === -320 || z === 0 || z === 320;
+      const isArtery = z === -384 || z === 0 || z === 384;
       const lanes = isArtery ? 2 : 1;
       const speed = isArtery ? 65 : 50;
       for (let xi = 0; xi < downtownXs.length - 1; xi++) {
@@ -471,8 +470,8 @@ export class RoadGraph implements IRoadGraph {
       }
     }
 
-    // 2. Vice Strip / Ocean Drive Grid (X in [95, 280])
-    const stripXs = [95, 180, 280] as const;
+    // 2. Vice Strip / Ocean Drive Grid (X in [122, 262] matching VICE_ROAD_LAYOUT)
+    const stripXs = [122, 192, 262] as const;
     const stripGrid: RoadNodeId[][] = [];
 
     for (let xi = 0; xi < stripXs.length; xi++) {
@@ -481,10 +480,10 @@ export class RoadGraph implements IRoadGraph {
       for (let zi = 0; zi < zRows.length; zi++) {
         const z = zRows[zi]!;
         const hasLight = zi > 0 && zi < zRows.length - 1;
-        const phaseOffset = ((xi * 5.0 + zi * 3.5) % FULL_CYCLE_SECONDS);
+        const phaseOffset = (xi * 5.0 + zi * 3.5) % FULL_CYCLE_SECONDS;
         const node = this.addNode(
           nextNodeId++,
-          { x, y: 0, z },
+          { x, y: 2, z },
           true,
           hasLight,
           phaseOffset
@@ -497,9 +496,9 @@ export class RoadGraph implements IRoadGraph {
     // Vice Strip N-S boulevards
     for (let xi = 0; xi < stripXs.length; xi++) {
       const x = stripXs[xi]!;
-      const isBayshore = x === 95;
-      const isOceanDrive = x === 280;
-      const lanes = isOceanDrive || isBayshore ? 2 : 2;
+      const isBayshore = x === 122;
+      const isOceanDrive = x === 262;
+      const lanes = 2;
       const speed = isBayshore ? 70 : isOceanDrive ? 60 : 55;
       for (let zi = 0; zi < zRows.length - 1; zi++) {
         this.addTwoWayRoad(
@@ -517,7 +516,7 @@ export class RoadGraph implements IRoadGraph {
     // Vice Strip E-W streets
     for (let zi = 0; zi < zRows.length; zi++) {
       const z = zRows[zi]!;
-      const isMainCross = z === -320 || z === 0 || z === 320;
+      const isMainCross = z === -384 || z === 0 || z === 384;
       for (let xi = 0; xi < stripXs.length - 1; xi++) {
         this.addTwoWayRoad(
           nextEdgeId,
@@ -531,43 +530,42 @@ export class RoadGraph implements IRoadGraph {
       }
     }
 
-    // 3. Ocean Beach Promenade (X = 312, Z in [-320, 320]) - one-way northbound scenic loop + connector
-    const beachZRows = [-320, -160, 0, 160, 320] as const;
+    // 3. Ocean Beach Promenade (X = 312, Z in [-384, 384]) - coastal service loop
+    const beachZRows = [-384, -192, 0, 192, 384] as const;
     const beachNodes: RoadNodeId[] = [];
     for (let zi = 0; zi < beachZRows.length; zi++) {
       const z = beachZRows[zi]!;
-      const node = this.addNode(nextNodeId++, { x: 312, y: 0, z }, true, false, 0);
+      const node = this.addNode(nextNodeId++, { x: 312, y: 2, z }, true, false, 0);
       beachNodes.push(node.id);
-      // Connect to Ocean Drive (X = 280) at matching Z row (index zi + 1 in zRows)
+      // Connect to Ocean Drive (X = 262) at matching Z row (index zi + 1 in zRows)
       const oceanDriveNode = stripGrid[2]![zi + 1]!;
       this.addTwoWayRoad(nextEdgeId, oceanDriveNode, node.id, 1, 35, false, false);
     }
     for (let zi = 0; zi < beachNodes.length - 1; zi++) {
-      // Directed two-way coastal service road along the beach
       this.addTwoWayRoad(nextEdgeId, beachNodes[zi]!, beachNodes[zi + 1]!, 1, 40, false, false);
     }
 
-    // 4. Causeway Bridges spanning the Bay (X in [-160, 95]) at North (-320), Main (0), South (+320)
+    // 4. Causeway Bridges spanning Biscayne Bay (X in [-240, 122]) at North (-384), Main (0), South (+384)
     const bridgeConfigs: readonly { readonly zRowIndex: number; readonly z: number; readonly elevation: number; readonly speed: number; readonly lanes: number }[] = [
-      { zRowIndex: 1, z: -320, elevation: 5.0, speed: 85, lanes: 2 },
-      { zRowIndex: 3, z: 0, elevation: 6.5, speed: 95, lanes: 2 },
-      { zRowIndex: 5, z: 320, elevation: 5.0, speed: 85, lanes: 2 },
+      { zRowIndex: 1, z: -384, elevation: 5.5, speed: 85, lanes: 2 },
+      { zRowIndex: 3, z: 0, elevation: 7.5, speed: 95, lanes: 2 },
+      { zRowIndex: 5, z: 384, elevation: 5.5, speed: 85, lanes: 2 },
     ];
 
     for (let bi = 0; bi < bridgeConfigs.length; bi++) {
       const cfg = bridgeConfigs[bi]!;
-      const westEndId = downtownGrid[3]![cfg.zRowIndex]!; // X = -160
-      const eastEndId = stripGrid[0]![cfg.zRowIndex]!; // X = 95
+      const westEndId = downtownGrid[2]![cfg.zRowIndex]!; // X = -240
+      const eastEndId = stripGrid[0]![cfg.zRowIndex]!; // X = 122
 
       const spanWest = this.addNode(
         nextNodeId++,
-        { x: -60, y: cfg.elevation, z: cfg.z },
+        { x: -110, y: cfg.elevation, z: cfg.z },
         false,
         false
       );
       const spanEast = this.addNode(
         nextNodeId++,
-        { x: 40, y: cfg.elevation, z: cfg.z },
+        { x: 10, y: cfg.elevation, z: cfg.z },
         false,
         false
       );

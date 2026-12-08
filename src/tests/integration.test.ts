@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AssetId, MissionId } from '../core/contracts/index.js';
+import type { AssetId } from '../core/contracts/index.js';
 import { GameRuntime } from '../main.js';
 
 describe('Project Leonida Full Integration', () => {
@@ -22,6 +22,10 @@ describe('Project Leonida Full Integration', () => {
     expect(runtime.worldSystem.activeChunkCount).toBeGreaterThan(0);
     expect(runtime.ai.activeTrafficCount).toBeGreaterThan(0);
     expect(runtime.ai.activePedestrianCount).toBeGreaterThan(0);
+    expect(runtime.ai.getTrafficRenderSnapshot().length).toBeGreaterThan(0);
+    expect(runtime.ai.getPedestrianRenderSnapshot().length).toBeGreaterThan(0);
+    expect(runtime.gameplay.getActiveMission()?.title).toBe('Ocean Drive Heat');
+    expect(runtime.getGpsRoute().length).toBeGreaterThan(0);
 
     // Step initial frames
     for (let i = 0; i < 10; i++) {
@@ -127,12 +131,10 @@ describe('Project Leonida Full Integration', () => {
         ?.ammoInMag ?? 0;
     expect(afterAmmo).toBe(beforeAmmo - 1);
 
-    // Start a Vice Strip mission
+    // Starter Vice Strip mission is auto-active on boot with 2 remaining available missions
     const available = runtime.gameplay.getAvailableMissions();
-    expect(available.length).toBeGreaterThanOrEqual(3);
-    const firstMission = available[0]!;
-    expect(runtime.gameplay.startMission(firstMission.missionId as MissionId)).toBe(true);
-    expect(runtime.gameplay.getActiveMission()?.missionId).toBe(firstMission.missionId);
+    expect(available.length).toBe(2);
+    expect(runtime.gameplay.getActiveMission()?.title).toBe('Ocean Drive Heat');
 
     // Switch Protagonist Lucia <-> Jason (step render loop to advance 1.8s aerial camera transition)
     const switchEvents: string[] = [];

@@ -30,6 +30,16 @@ import {
   type PostProcessingPipeline,
 } from './post-processing.js';
 
+interface TracerPoolSlot {
+  readonly mesh: THREE.Mesh;
+  readonly material: THREE.MeshBasicMaterial;
+  remainingSeconds: number;
+}
+
+const TRACER_POOL_SIZE = 24;
+const TRACER_LIFETIME_SEC = 0.12;
+const MUZZLE_FLASH_LIFETIME_SEC = 0.06;
+
 interface GenericRendererLike {
   domElement: HTMLCanvasElement;
   toneMapping: THREE.ToneMapping;
@@ -81,6 +91,14 @@ export class RenderEngine implements IRenderEngine {
   private _initialized = false;
 
   private readonly entityMeshes = new Map<EntityId, THREE.Object3D>();
+  private readonly tracerGeo = new THREE.BoxGeometry(0.045, 0.045, 1);
+  private readonly tracerPool: TracerPoolSlot[] = [];
+  private tracerCursor = 0;
+  private readonly muzzleFlashLight: THREE.PointLight;
+  private readonly muzzleFlashGeo = new THREE.SphereGeometry(0.15, 8, 6);
+  private readonly muzzleFlashMat: THREE.MeshBasicMaterial;
+  private readonly muzzleFlashMesh: THREE.Mesh;
+  private muzzleFlashRemaining = 0;
   private readonly oceanUniformState: OceanUniformState = {
     timeSeconds: 0,
     waveAmplitudeScale: 1,
@@ -120,6 +138,38 @@ export class RenderEngine implements IRenderEngine {
       config.initialTimeHour,
       config.initialWeather
     );
+
+    // Pre-allocate pooled Combat VFX (zero per-frame heap allocations)
+    for (let i = 0; i < TRACER_POOL_SIZE; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffe484,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(this.tracerGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this.tracerPool.push({ mesh, material: mat, remainingSeconds: 0 });
+    }
+
+    this.muzzleFlashLight = new THREE.PointLight(0xffb84d, 0, 12, 2);
+    this.muzzleFlashLight.visible = false;
+    this.scene.add(this.muzzleFlashLight);
+
+    this.muzzleFlashMat = new THREE.MeshBasicMaterial({
+      color: 0xfff0a8,
+      transparent: true,
+      opacity: 1.0,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.muzzleFlashMesh = new THREE.Mesh(this.muzzleFlashGeo, this.muzzleFlashMat);
+    this.muzzleFlashMesh.visible = false;
+    this.muzzleFlashMesh.frustumCulled = false;
+    this.scene.add(this.muzzleFlashMesh);
   }
 
   public get backend(): RendererBackend {
@@ -377,7 +427,7 @@ export class RenderEngine implements IRenderEngine {
       this.postProcessing.resize(this._viewportWidth, this._viewportHeight, effectiveDpr);
     }
 
-    const farPlane = Math.max(900, settings.drawDistanceMeters * 2.5);
+    const farPlane = Math.max(3200, settings.drawDistanceMeters * 3.5);
     this.cameraController.setCameraState({ far: farPlane });
   }
 
@@ -463,6 +513,71 @@ export class RenderEngine implements IRenderEngine {
     this.atmosphere.unregisterNeonSign(signId);
   }
 
+  public spawnTracer(from: Vec3, to: Vec3, colorHex = 0xffe484): void {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 0.02) return;
+
+    const slot = this.tracerPool[this.tracerCursor];
+    this.tracerCursor = (this.tracerCursor + 1) % this.tracerPool.length;
+    if (!slot) return;
+
+    slot.material.color.setHex(colorHex);
+    slot.material.opacity = 0.95;
+    slot.mesh.position.set(
+      (from.x + to.x) * 0.5,
+      (from.y + to.y) * 0.5,
+      (from.z + to.z) * 0.5
+    );
+    slot.mesh.scale.set(1, 1, len);
+    slot.mesh.lookAt(to.x, to.y, to.z);
+    slot.mesh.visible = true;
+    slot.remainingSeconds = TRACER_LIFETIME_SEC;
+  }
+
+  public spawnMuzzleFlash(position: Vec3): void {
+    this.muzzleFlashLight.position.set(position.x, position.y, position.z);
+    this.muzzleFlashLight.intensity = 6.5;
+    this.muzzleFlashLight.visible = true;
+
+    this.muzzleFlashMesh.position.set(position.x, position.y, position.z);
+    this.muzzleFlashMesh.scale.setScalar(1.0);
+    this.muzzleFlashMat.opacity = 1.0;
+    this.muzzleFlashMesh.visible = true;
+    this.muzzleFlashRemaining = MUZZLE_FLASH_LIFETIME_SEC;
+  }
+
+  private updateCombatVfx(dt: number): void {
+    for (let i = 0; i < this.tracerPool.length; i++) {
+      const slot = this.tracerPool[i];
+      if (!slot || slot.remainingSeconds <= 0) continue;
+      slot.remainingSeconds -= dt;
+      if (slot.remainingSeconds <= 0) {
+        slot.remainingSeconds = 0;
+        slot.mesh.visible = false;
+      } else {
+        slot.material.opacity = 0.95 * (slot.remainingSeconds / TRACER_LIFETIME_SEC);
+      }
+    }
+
+    if (this.muzzleFlashRemaining > 0) {
+      this.muzzleFlashRemaining -= dt;
+      if (this.muzzleFlashRemaining <= 0) {
+        this.muzzleFlashRemaining = 0;
+        this.muzzleFlashLight.visible = false;
+        this.muzzleFlashLight.intensity = 0;
+        this.muzzleFlashMesh.visible = false;
+      } else {
+        const t = this.muzzleFlashRemaining / MUZZLE_FLASH_LIFETIME_SEC;
+        this.muzzleFlashLight.intensity = 6.5 * t;
+        this.muzzleFlashMat.opacity = t;
+        this.muzzleFlashMesh.scale.setScalar(0.75 + 0.5 * t);
+      }
+    }
+  }
+
   public update(frameDt: number, alpha: number): void {
     this.render(alpha, frameDt);
   }
@@ -473,6 +588,7 @@ export class RenderEngine implements IRenderEngine {
 
     this.cameraController.update(dt);
     this.atmosphere.update(dt, this._elapsedSeconds, this.cameraController.camera.position);
+    this.updateCombatVfx(dt);
 
     if (this.oceanController) {
       this.oceanUniformState.timeSeconds = this._elapsedSeconds;
@@ -528,6 +644,18 @@ export class RenderEngine implements IRenderEngine {
     for (const entityId of [...this.entityMeshes.keys()]) {
       this.unregisterEntityMesh(entityId);
     }
+
+    for (const slot of this.tracerPool) {
+      this.scene.remove(slot.mesh);
+      slot.material.dispose();
+    }
+    this.tracerPool.length = 0;
+    this.tracerGeo.dispose();
+
+    this.scene.remove(this.muzzleFlashLight, this.muzzleFlashMesh);
+    this.muzzleFlashLight.dispose();
+    this.muzzleFlashGeo.dispose();
+    this.muzzleFlashMat.dispose();
 
     if (this.postProcessing) {
       this.postProcessing.dispose();

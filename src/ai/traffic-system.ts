@@ -5,6 +5,7 @@ import type {
   RoadNodeId,
   TrafficBehaviorState,
   Vec3,
+  VehicleClass,
 } from '../core/contracts/index.js';
 import type { RoadGraph } from './road-graph.js';
 import { asEntityId, clamp, distSq3D, SeededRng } from './shared.js';
@@ -13,6 +14,26 @@ export interface TrafficVehicleSnapshot {
   readonly entityId: EntityId;
   readonly state: TrafficBehaviorState;
   readonly position: Vec3;
+}
+
+export interface TrafficRenderSnapshot {
+  readonly entityId: EntityId;
+  readonly position: Vec3;
+  readonly headingRad: number;
+  readonly speedMs: number;
+  readonly vehicleClass: VehicleClass;
+  readonly colorIndex: number;
+  readonly state: TrafficBehaviorState;
+}
+
+interface MutableTrafficRenderSnapshot {
+  readonly entityId: EntityId;
+  readonly position: Vec3;
+  headingRad: number;
+  speedMs: number;
+  readonly vehicleClass: VehicleClass;
+  readonly colorIndex: number;
+  state: TrafficBehaviorState;
 }
 
 interface TrafficAgent {
@@ -34,12 +55,21 @@ interface TrafficAgent {
     state: TrafficBehaviorState;
     readonly position: Vec3;
   };
+  readonly renderSnapshot: MutableTrafficRenderSnapshot;
 }
 
 const LANE_WIDTH_METERS = 3.2;
 const STOP_LINE_OFFSET_METERS = 6.5;
 const DEFAULT_MAX_TRAFFIC = 40;
 const BASE_ENTITY_ID = 10000;
+
+const CIVILIAN_VEHICLE_CLASSES: readonly VehicleClass[] = [
+  'supercar',
+  'muscle',
+  'sports_classic',
+  'sedan',
+  'suv',
+];
 
 /**
  * Lane-following traffic AI with traffic light compliance, IDM-style car following,
@@ -51,11 +81,12 @@ export class TrafficSystem {
   private readonly maxVehicles: number;
   private readonly agents: TrafficAgent[] = [];
   private readonly snapshots: TrafficVehicleSnapshot[] = [];
+  private readonly renderSnapshots: TrafficRenderSnapshot[] = [];
 
-  private playerPos: Vec3 = { x: 280, y: 0, z: 0 };
+  private playerPos: Vec3 = { x: 262, y: 2, z: 22 };
   private playerVel: Vec3 = { x: 0, y: 0, z: 0 };
   private playerInVehicle = false;
-  private lastThreatOrigin: Vec3 = { x: 0, y: 0, z: 0 };
+  private lastThreatOrigin: Vec3 = { x: 0, y: 2, z: 0 };
 
   public constructor(
     roadGraph: RoadGraph,
@@ -80,19 +111,55 @@ export class TrafficSystem {
   public init(): void {
     this.agents.length = 0;
     this.snapshots.length = 0;
+    this.renderSnapshots.length = 0;
 
     const allEdges = this.roadGraph.getAllEdges();
     if (allEdges.length === 0) return;
 
-    const count = Math.min(this.maxVehicles, allEdges.length);
-    for (let i = 0; i < count; i++) {
-      const edgeIdx = Math.floor((i * allEdges.length) / count);
-      const edge = allEdges[edgeIdx]!;
-      const laneIndex = i % Math.max(1, edge.laneCount);
-      const progressMeters = this.rng.range(12, Math.max(14, edge.lengthMeters - 16));
-      const entityId = asEntityId(BASE_ENTITY_ID + i);
+    // Prioritize Ocean Drive / Vice Strip edges near spawn (X ~ 262, Z in [-192, +192])
+    const oceanDriveEdges: RoadEdge[] = [];
+    for (let i = 0; i < allEdges.length; i++) {
+      const edge = allEdges[i]!;
+      const from = this.roadGraph.getNode(edge.fromNodeId);
+      const to = this.roadGraph.getNode(edge.toNodeId);
+      if (!from || !to) continue;
+      const midX = (from.position.x + to.position.x) * 0.5;
+      const midZ = (from.position.z + to.position.z) * 0.5;
+      if (midX >= 180 && midX <= 280 && Math.abs(midZ) <= 220) {
+        oceanDriveEdges.push(edge);
+      }
+    }
 
-      const pos = { x: 0, y: 0, z: 0 };
+    const count = Math.min(this.maxVehicles, allEdges.length);
+    const viceStripPriorityCount = Math.min(10, Math.floor(count * 0.3), oceanDriveEdges.length);
+
+    for (let i = 0; i < count; i++) {
+      const edge =
+        i < viceStripPriorityCount
+          ? oceanDriveEdges[i % oceanDriveEdges.length]!
+          : allEdges[Math.floor((i * allEdges.length) / count)]!;
+
+      const laneIndex = i % Math.max(1, edge.laneCount);
+      const progressMeters =
+        i < viceStripPriorityCount
+          ? 20 + ((i * 37) % Math.max(25, Math.floor(edge.lengthMeters - 28)))
+          : this.rng.range(12, Math.max(14, edge.lengthMeters - 16));
+      const entityId = asEntityId(BASE_ENTITY_ID + i);
+      const vehicleClass = CIVILIAN_VEHICLE_CLASSES[i % CIVILIAN_VEHICLE_CLASSES.length]!;
+      const colorIndex = (i * 3 + this.rng.int(0, 8)) % 8;
+
+      const pos = { x: 0, y: 2, z: 0 };
+      const initialSpeed = (edge.speedLimitKmh / 3.6) * this.rng.range(0.65, 0.95);
+      const renderSnap: MutableTrafficRenderSnapshot = {
+        entityId,
+        position: pos,
+        headingRad: 0,
+        speedMs: initialSpeed,
+        vehicleClass,
+        colorIndex,
+        state: 'cruising',
+      };
+
       const agent: TrafficAgent = {
         entityId,
         edgeId: edge.id,
@@ -100,7 +167,7 @@ export class TrafficSystem {
         laneIndex,
         targetLaneIndex: laneIndex,
         laneOffsetMeters: (laneIndex + 0.5) * LANE_WIDTH_METERS,
-        speedMs: (edge.speedLimitKmh / 3.6) * this.rng.range(0.65, 0.95),
+        speedMs: initialSpeed,
         state: 'cruising',
         panicTimer: 0,
         overtakeTimer: 0,
@@ -112,10 +179,12 @@ export class TrafficSystem {
           state: 'cruising',
           position: pos,
         },
+        renderSnapshot: renderSnap,
       };
       this.syncAgentTransform(agent, edge);
       this.agents.push(agent);
       this.snapshots.push(agent.snapshot);
+      this.renderSnapshots.push(renderSnap);
     }
   }
 
@@ -137,6 +206,7 @@ export class TrafficSystem {
         agent.state = 'panicked';
         agent.panicTimer = this.rng.range(6.5, 10.0);
         agent.snapshot.state = 'panicked';
+        agent.renderSnapshot.state = 'panicked';
       }
     }
   }
@@ -152,6 +222,7 @@ export class TrafficSystem {
         agent.state = 'panicked';
         agent.panicTimer = this.rng.range(5.0, 8.0);
         agent.snapshot.state = 'panicked';
+        agent.renderSnapshot.state = 'panicked';
       }
     }
   }
@@ -163,6 +234,8 @@ export class TrafficSystem {
         agent.state = 'disabled';
         agent.speedMs = 0;
         agent.snapshot.state = 'disabled';
+        agent.renderSnapshot.state = 'disabled';
+        agent.renderSnapshot.speedMs = 0;
         return true;
       }
     }
@@ -235,7 +308,6 @@ export class TrafficSystem {
                 desiredSpeedMs = 0;
                 nextState = 'stopped_at_light';
               } else {
-                // Smooth braking curve v = sqrt(2 * a * d)
                 const brakeSpeed = Math.sqrt(2 * 6.5 * distToStopLine);
                 desiredSpeedMs = Math.min(desiredSpeedMs, brakeSpeed);
                 nextState = desiredSpeedMs < 1.5 ? 'stopped_at_light' : 'yielding';
@@ -287,9 +359,7 @@ export class TrafficSystem {
       // 3. Player proximity interaction (yield or panic on high-speed near-miss)
       const playerDistSq = distSq3D(agent.position, this.playerPos);
       if (playerDistSq < 196 && !isPanicked) {
-        // Within 14m
         if (this.playerInVehicle && playerSpeedSq > 324) {
-          // Player > 18 m/s close to AI vehicle -> panic!
           agent.panicTimer = 6.5;
           nextState = 'panicked';
           desiredSpeedMs = baseSpeedLimitMs * agent.panicFactor;
@@ -339,6 +409,7 @@ export class TrafficSystem {
 
       agent.state = nextState;
       agent.snapshot.state = nextState;
+      agent.renderSnapshot.state = nextState;
       this.syncAgentTransform(agent, edge);
     }
   }
@@ -347,9 +418,14 @@ export class TrafficSystem {
     return this.snapshots;
   }
 
+  public getTrafficRenderSnapshot(): readonly TrafficRenderSnapshot[] {
+    return this.renderSnapshots;
+  }
+
   public dispose(): void {
     this.agents.length = 0;
     this.snapshots.length = 0;
+    this.renderSnapshots.length = 0;
   }
 
   private findLeadVehicleOnEdge(
@@ -431,7 +507,6 @@ export class TrafficSystem {
     const dirX = dx / lenXZ;
     const dirZ = dz / lenXZ;
 
-    // Right-hand perpendicular vector in XZ
     const rightX = -dirZ;
     const rightZ = dirX;
 
@@ -439,6 +514,9 @@ export class TrafficSystem {
     agent.position.y = fromNode.position.y + dy * t;
     agent.position.z = fromNode.position.z + dz * t + rightZ * agent.laneOffsetMeters;
     agent.headingRad = Math.atan2(dirX, dirZ);
+
+    agent.renderSnapshot.headingRad = agent.headingRad;
+    agent.renderSnapshot.speedMs = agent.speedMs;
   }
 }
 

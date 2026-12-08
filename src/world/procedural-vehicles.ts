@@ -54,8 +54,9 @@ export function createProceduralVehicleMesh(
 
   const paintMat = new THREE.MeshStandardMaterial({
     color,
-    roughness: 0.16,
-    metalness: 0.85,
+    roughness: 0.24,
+    metalness: 0.42,
+    emissive: new THREE.Color(color).multiplyScalar(0.12),
   });
   const trimMat = new THREE.MeshStandardMaterial({
     color: 0x181a1e,
@@ -130,13 +131,13 @@ export function createProceduralVehicleMesh(
   // Headlights (+Z forward) & Taillights (-Z rear)
   const headlightMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    emissive: 0xe8f6ff,
-    emissiveIntensity: 2.2,
+    emissive: 0xffffff,
+    emissiveIntensity: 2.5,
   });
   const taillightMat = new THREE.MeshStandardMaterial({
     color: 0xff1122,
     emissive: 0xff1122,
-    emissiveIntensity: 2.0,
+    emissiveIntensity: 2.2,
   });
 
   for (const sx of [-bodyWidth * 0.34, bodyWidth * 0.34]) {
@@ -154,20 +155,22 @@ export function createProceduralVehicleMesh(
     const barY = 0.65 + bodyHeight * 0.5 + cabinHeight + 0.06;
     const redPod = new THREE.Mesh(
       new THREE.BoxGeometry(0.55, 0.14, 0.24),
-      new THREE.MeshStandardMaterial({ color: 0xff1133, emissive: 0xff1133, emissiveIntensity: 2.6 })
+      new THREE.MeshStandardMaterial({ color: 0xff1133, emissive: 0xff1133, emissiveIntensity: 2.8 })
     );
+    redPod.name = 'siren_red';
     redPod.position.set(-0.32, barY, -0.1);
     group.add(redPod);
 
     const bluePod = new THREE.Mesh(
       new THREE.BoxGeometry(0.55, 0.14, 0.24),
-      new THREE.MeshStandardMaterial({ color: 0x0088ff, emissive: 0x0088ff, emissiveIntensity: 2.6 })
+      new THREE.MeshStandardMaterial({ color: 0x0088ff, emissive: 0x0088ff, emissiveIntensity: 2.8 })
     );
+    bluePod.name = 'siren_blue';
     bluePod.position.set(0.32, barY, -0.1);
     group.add(bluePod);
   }
 
-  // 4 Wheels
+  // 4 Distinct Wheel Groups (wheel_0..wheel_3) for runtime spin animation
   const wheelRadius = isSuv ? 0.42 : 0.36;
   const wheelGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.28, 12);
   wheelGeo.rotateZ(Math.PI * 0.5);
@@ -181,15 +184,22 @@ export function createProceduralVehicleMesh(
     [-bodyWidth * 0.48, -bodyLen * 0.32],
     [bodyWidth * 0.48, -bodyLen * 0.32],
   ];
-  for (const [wx, wz] of wheelOffsets) {
+  for (let i = 0; i < wheelOffsets.length; i++) {
+    const offset = wheelOffsets[i];
+    if (!offset) continue;
+    const [wx, wz] = offset;
+    const wheelGroup = new THREE.Group();
+    wheelGroup.name = `wheel_${i}`;
+    wheelGroup.position.set(wx, wheelRadius, wz);
+
     const tire = new THREE.Mesh(wheelGeo, trimMat);
-    tire.position.set(wx, wheelRadius, wz);
     tire.castShadow = true;
-    group.add(tire);
+    wheelGroup.add(tire);
 
     const rim = new THREE.Mesh(rimGeo, rimMat);
-    rim.position.set(wx, wheelRadius, wz);
-    group.add(rim);
+    wheelGroup.add(rim);
+
+    group.add(wheelGroup);
   }
 
   return group;
@@ -198,8 +208,9 @@ export function createProceduralVehicleMesh(
 function buildHelicopterMesh(group: THREE.Group): THREE.Group {
   const bodyMat = new THREE.MeshStandardMaterial({
     color: VEHICLE_BODY_COLORS.helicopter,
-    roughness: 0.3,
-    metalness: 0.7,
+    roughness: 0.28,
+    metalness: 0.5,
+    emissive: new THREE.Color(VEHICLE_BODY_COLORS.helicopter).multiplyScalar(0.14),
   });
   const glassMat = new THREE.MeshStandardMaterial({
     color: 0x1a3852,
@@ -222,14 +233,24 @@ function buildHelicopterMesh(group: THREE.Group): THREE.Group {
   group.add(tailBoom);
 
   const rotorMat = new THREE.MeshStandardMaterial({ color: 0x101216, roughness: 0.5 });
-  const bladeA = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.06, 0.35), rotorMat);
-  bladeA.position.set(0, 2.9, 0);
-  bladeA.name = 'main_rotor';
-  group.add(bladeA);
 
+  // Main overhead rotor group
+  const rotorMain = new THREE.Group();
+  rotorMain.name = 'rotor_main';
+  rotorMain.position.set(0, 2.9, 0);
+  const bladeA = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.06, 0.35), rotorMat);
   const bladeB = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.06, 10.5), rotorMat);
-  bladeB.position.set(0, 2.9, 0);
-  group.add(bladeB);
+  rotorMain.add(bladeA, bladeB);
+  group.add(rotorMain);
+
+  // Tail rotor group
+  const rotorTail = new THREE.Group();
+  rotorTail.name = 'rotor_tail';
+  rotorTail.position.set(0.32, 1.85, -7.2);
+  const tailBladeA = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.8, 0.16), rotorMat);
+  const tailBladeB = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.16, 1.8), rotorMat);
+  rotorTail.add(tailBladeA, tailBladeB);
+  group.add(rotorTail);
 
   const spotlight = new THREE.Mesh(
     new THREE.SphereGeometry(0.24, 8, 8),
@@ -237,6 +258,21 @@ function buildHelicopterMesh(group: THREE.Group): THREE.Group {
   );
   spotlight.position.set(0, 0.7, 2.5);
   group.add(spotlight);
+
+  // Semi-transparent aerial searchlight beam cone
+  const coneGeo = new THREE.ConeGeometry(4.2, 22, 16, 1, true);
+  coneGeo.translate(0, -11, 0);
+  const coneMat = new THREE.MeshBasicMaterial({
+    color: 0xdff6ff,
+    transparent: true,
+    opacity: 0.16,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const searchlightCone = new THREE.Mesh(coneGeo, coneMat);
+  searchlightCone.name = 'searchlight_cone';
+  searchlightCone.position.set(0, 0.65, 2.5);
+  group.add(searchlightCone);
 
   return group;
 }
@@ -336,50 +372,88 @@ export function createProceduralCharacterMesh(
   const group = new THREE.Group();
   group.name = `character_${archetype}_${seed}`;
 
-  const shirtColors = [0xff4f9a, 0x00d9e8, 0xffffff, 0xffb347, 0x7b68ee];
+  const shirtColors = [0xff4f9a, 0x00d9e8, 0xf7f9fc, 0xffb347, 0x7b68ee, 0x2de09c];
   const shirtHex =
     archetype === 'lucia'
       ? 0xff2e97
       : archetype === 'jason'
-        ? 0x26b7c8
+        ? 0x1ad1e6
         : archetype === 'police_officer'
           ? 0x1b2b44
           : (shirtColors[Math.floor(rng() * shirtColors.length)] ?? 0xffffff);
 
-  const pantsHex = archetype === 'police_officer' ? 0x111926 : 0x2a3240;
+  const pantsHex =
+    archetype === 'police_officer'
+      ? 0x111926
+      : archetype === 'lucia'
+        ? 0x26344d
+        : 0x334054;
   const skinHex = archetype === 'lucia' ? 0xd99b78 : archetype === 'jason' ? 0xe5b293 : 0xd69a76;
 
-  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtHex, roughness: 0.72 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsHex, roughness: 0.8 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.65 });
+  const shirtMat = new THREE.MeshStandardMaterial({
+    color: shirtHex,
+    roughness: 0.62,
+    emissive: new THREE.Color(shirtHex).multiplyScalar(0.08),
+  });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsHex, roughness: 0.78 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: 0xf0f4f8, roughness: 0.55 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.62 });
   const hairMat = new THREE.MeshStandardMaterial({
     color: archetype === 'lucia' ? 0x231614 : 0x3b2a1e,
-    roughness: 0.8,
+    roughness: 0.78,
   });
 
-  // Legs
-  for (const lx of [-0.11, 0.11]) {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.82, 0.18), pantsMat);
-    leg.position.set(lx, 0.41, 0);
-    leg.castShadow = true;
-    group.add(leg);
+  // Articulated Legs pivoted at hip (y = 0.82)
+  const legSpecs: readonly [string, number][] = [
+    ['leg_l', -0.11],
+    ['leg_r', 0.11],
+  ];
+  for (const [legName, lx] of legSpecs) {
+    const legPivot = new THREE.Group();
+    legPivot.name = legName;
+    legPivot.position.set(lx, 0.82, 0);
+
+    const legMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.72, 0.18), pantsMat);
+    legMesh.position.y = -0.36;
+    legMesh.castShadow = true;
+    legPivot.add(legMesh);
+
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.1, 0.24), shoeMat);
+    shoe.position.set(0, -0.77, 0.03);
+    legPivot.add(shoe);
+
+    group.add(legPivot);
   }
 
-  // Torso
+  // Torso & Collar
   const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.24), shirtMat);
   torso.position.set(0, 1.1, 0);
   torso.castShadow = true;
   group.add(torso);
 
-  // Arms
-  for (const ax of [-0.28, 0.28]) {
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.52, 0.14), skinMat);
-    arm.position.set(ax, 1.08, 0);
-    arm.castShadow = true;
-    group.add(arm);
+  // Articulated Arms pivoted at shoulder (y = 1.34)
+  const armSpecs: readonly [string, number][] = [
+    ['arm_l', -0.28],
+    ['arm_r', 0.28],
+  ];
+  for (const [armName, ax] of armSpecs) {
+    const armPivot = new THREE.Group();
+    armPivot.name = armName;
+    armPivot.position.set(ax, 1.34, 0);
+
+    const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.18, 0.16), shirtMat);
+    sleeve.position.y = -0.09;
+    armPivot.add(sleeve);
+
+    const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.36, 0.12), skinMat);
+    forearm.position.y = -0.34;
+    forearm.castShadow = true;
+    armPivot.add(forearm);
+
+    group.add(armPivot);
   }
 
-  // Head & hair/cap
+  // Head & hair/cap + Vice City sunglasses accent
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), skinMat);
   head.position.set(0, 1.54, 0);
   head.castShadow = true;
@@ -393,9 +467,48 @@ export function createProceduralCharacterMesh(
     const hair = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), hairMat);
     hair.position.set(0, 1.58, -0.02);
     group.add(hair);
+
+    const glasses = new THREE.Mesh(
+      new THREE.BoxGeometry(0.2, 0.05, 0.06),
+      new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.12, metalness: 0.9 })
+    );
+    glasses.position.set(0, 1.55, 0.12);
+    group.add(glasses);
   }
 
   return group;
+}
+
+/**
+ * Smoothly swings articulated character arms & legs proportional to ground speedMs
+ * and resets cleanly to an idle stance when speedMs < 0.1.
+ */
+export function animateCharacterMesh(
+  mesh: THREE.Object3D,
+  speedMs: number,
+  timeSec: number
+): void {
+  const armL = mesh.getObjectByName('arm_l');
+  const armR = mesh.getObjectByName('arm_r');
+  const legL = mesh.getObjectByName('leg_l');
+  const legR = mesh.getObjectByName('leg_r');
+
+  if (speedMs < 0.1) {
+    if (armL) armL.rotation.x = 0;
+    if (armR) armR.rotation.x = 0;
+    if (legL) legL.rotation.x = 0;
+    if (legR) legR.rotation.x = 0;
+    return;
+  }
+
+  const freq = Math.min(13.0, 5.5 + speedMs * 1.15);
+  const amp = Math.min(0.75, 0.18 + speedMs * 0.11);
+  const swing = Math.sin(timeSec * freq) * amp;
+
+  if (legL) legL.rotation.x = swing;
+  if (legR) legR.rotation.x = -swing;
+  if (armL) armL.rotation.x = -swing * 0.85;
+  if (armR) armR.rotation.x = swing * 0.85;
 }
 
 export class ProceduralVehicleFactory implements IProceduralAssetFactory<THREE.Group> {

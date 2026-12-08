@@ -20,6 +20,26 @@ import {
   segmentIntersectsAABB,
 } from './shared.js';
 
+export interface PoliceRenderSnapshot {
+  readonly entityId: EntityId;
+  readonly unitType: PoliceUnitType;
+  readonly position: Vec3;
+  readonly headingRad: number;
+  readonly speedMs: number;
+  readonly sirenActive: boolean;
+  readonly searchlightTarget: Vec3 | null;
+}
+
+interface MutablePoliceRenderSnapshot {
+  readonly entityId: EntityId;
+  readonly unitType: PoliceUnitType;
+  readonly position: Vec3;
+  headingRad: number;
+  speedMs: number;
+  readonly sirenActive: boolean;
+  readonly searchlightTarget: { x: number; y: number; z: number } | null;
+}
+
 interface PoliceUnitAgent {
   readonly entityId: EntityId;
   readonly unitType: PoliceUnitType;
@@ -29,11 +49,14 @@ interface PoliceUnitAgent {
   readonly rangeMeters: number;
   readonly halfAngleRad: number;
   readonly maxSpeedMs: number;
+  currentSpeedMs: number;
   hasLineOfSightToPlayer: boolean;
   patrolAngle: number;
   routeWaypoints: readonly Vec3[];
   routeIndex: number;
   repathTimer: number;
+  readonly searchlightTarget: { x: number; y: number; z: number } | null;
+  readonly renderSnapshot: MutablePoliceRenderSnapshot;
 }
 
 const BASE_POLICE_ENTITY_ID = 30000;
@@ -58,11 +81,11 @@ const CRIME_SEVERITY: Record<CrimeType, number> = {
 
 // SWAT Roadblock anchor positions on Causeway Bridges and key arteries
 const ROADBLOCK_ANCHORS: readonly Vec3[] = [
-  { x: -10, y: 6.5, z: 0 }, // Main Causeway Bridge center span
-  { x: -10, y: 5.0, z: -320 }, // North Causeway Bridge
-  { x: -10, y: 5.0, z: 320 }, // South Causeway Bridge
-  { x: 180, y: 0, z: 0 }, // Vice Strip Ave central artery
-  { x: -160, y: 0, z: 0 }, // Bayfront Hwy Downtown junction
+  { x: -50, y: 7.5, z: 0 }, // Main Causeway Bridge center span
+  { x: -50, y: 5.5, z: -384 }, // North Causeway Bridge
+  { x: -50, y: 5.5, z: 384 }, // South Causeway Bridge
+  { x: 192, y: 2.0, z: 0 }, // Vice Strip Ave central artery
+  { x: -240, y: 2.0, z: 0 }, // Bayfront Hwy Downtown junction
 ];
 
 /**
@@ -75,6 +98,7 @@ export class WantedSystem {
   private readonly eventBus: IEventBus | null;
 
   private readonly units: PoliceUnitAgent[] = [];
+  private readonly renderSnapshots: PoliceRenderSnapshot[] = [];
   private nextUnitIdSeq = BASE_POLICE_ENTITY_ID;
 
   private level: WantedLevel = 0;
@@ -83,9 +107,9 @@ export class WantedSystem {
   private playerInVisionCone = false;
   private cooldownProgress = 0;
   private searchRadiusMeters = 0;
-  private lastKnownPosition: { x: number; y: number; z: number } = { x: 280, y: 0, z: 0 };
+  private lastKnownPosition: { x: number; y: number; z: number } = { x: 262, y: 2, z: 22 };
 
-  private playerPos: Vec3 = { x: 280, y: 0, z: 0 };
+  private playerPos: Vec3 = { x: 262, y: 2, z: 22 };
   private playerVel: Vec3 = { x: 0, y: 0, z: 0 };
   private weather: WeatherType = 'clear';
   private isNight = false;
@@ -102,6 +126,7 @@ export class WantedSystem {
 
   public init(): void {
     this.units.length = 0;
+    this.renderSnapshots.length = 0;
     this.level = 0;
     this.heatScore = 0;
     this.isSearching = false;
@@ -158,7 +183,6 @@ export class WantedSystem {
   }
 
   public notifyGunshot(origin: Vec3, radiusMeters: number): void {
-    // Nearby officers immediately orient toward gunshot origin and update LKP if wanted
     const radiusSq = Math.max(radiusMeters, 80) ** 2;
     for (let i = 0; i < this.units.length; i++) {
       const unit = this.units[i]!;
@@ -170,6 +194,7 @@ export class WantedSystem {
           unit.forward.x = dx / len;
           unit.forward.y = 0;
           unit.forward.z = dz / len;
+          unit.renderSnapshot.headingRad = Math.atan2(unit.forward.x, unit.forward.z);
         }
       }
     }
@@ -326,8 +351,13 @@ export class WantedSystem {
     return cones;
   }
 
+  public getPoliceRenderSnapshot(): readonly PoliceRenderSnapshot[] {
+    return this.renderSnapshots;
+  }
+
   public dispose(): void {
     this.units.length = 0;
+    this.renderSnapshots.length = 0;
   }
 
   private computeLevelFromHeat(heat: number): WantedLevel {
@@ -341,7 +371,8 @@ export class WantedSystem {
 
   private computeVisionRangeScale(): number {
     const nightScale = this.isNight ? 0.85 : 1.0;
-    const weatherScale = this.weather === 'storm_rain' ? 0.8 : this.weather === 'neon_fog' ? 0.82 : 1.0;
+    const weatherScale =
+      this.weather === 'storm_rain' ? 0.8 : this.weather === 'neon_fog' ? 0.82 : 1.0;
     return nightScale * weatherScale;
   }
 
@@ -353,68 +384,82 @@ export class WantedSystem {
     return count;
   }
 
+  private addUnit(unit: PoliceUnitAgent): void {
+    this.units.push(unit);
+    this.renderSnapshots.push(unit.renderSnapshot);
+  }
+
   private spawnAmbientPatrols(): void {
-    this.units.push(
-      this.createUnit('foot_officer', true, { x: 280, y: 0, z: 80 }),
-      this.createUnit('patrol_cruiser', true, { x: 180, y: 0, z: -120 })
-    );
+    this.addUnit(this.createUnit('foot_officer', true, { x: 262, y: 2, z: 80 }));
+    this.addUnit(this.createUnit('patrol_cruiser', true, { x: 192, y: 2, z: -120 }));
   }
 
   private rebuildUnitsForLevel(level: WantedLevel): void {
     this.units.length = 0;
+    this.renderSnapshots.length = 0;
     this.spawnAmbientPatrols();
     if (level === 0) return;
 
     const lkp = this.lastKnownPosition;
 
     if (level === 1) {
-      this.units.push(
-        this.createUnit('foot_officer', false, this.offsetNearRoad(lkp, 42, 0.3)),
-        this.createUnit('foot_officer', false, this.offsetNearRoad(lkp, 48, 2.4)),
-        this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 75, 4.1))
-      );
+      this.addUnit(this.createUnit('foot_officer', false, this.offsetNearRoad(lkp, 42, 0.3)));
+      this.addUnit(this.createUnit('foot_officer', false, this.offsetNearRoad(lkp, 48, 2.4)));
+      this.addUnit(this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 75, 4.1)));
     } else if (level === 2) {
-      this.units.push(
-        this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 70, 0.5)),
-        this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 85, 2.6)),
-        this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 95, 4.8)),
-        this.createUnit('foot_officer', false, this.offsetNearRoad(lkp, 45, 1.4)),
-        this.createUnit('foot_officer', false, this.offsetNearRoad(lkp, 45, 3.8))
-      );
+      this.addUnit(this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 70, 0.5)));
+      this.addUnit(this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 85, 2.6)));
+      this.addUnit(this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 95, 4.8)));
+      this.addUnit(this.createUnit('foot_officer', false, this.offsetNearRoad(lkp, 45, 1.4)));
+      this.addUnit(this.createUnit('foot_officer', false, this.offsetNearRoad(lkp, 45, 3.8)));
     } else if (level === 3) {
-      this.units.push(
-        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 75, 0.2)),
-        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 90, 2.2)),
-        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 95, 4.4)),
-        this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 110, 1.2)),
-        this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 115, 3.4))
+      this.addUnit(
+        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 75, 0.2))
       );
+      this.addUnit(
+        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 90, 2.2))
+      );
+      this.addUnit(
+        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 95, 4.4))
+      );
+      this.addUnit(this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 110, 1.2)));
+      this.addUnit(this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 115, 3.4)));
     } else if (level === 4) {
-      // SWAT Roadblocks on Causeway Bridges & key Vice Strip/Downtown arteries
-      this.units.push(
-        this.createUnit('swat_roadblock', false, ROADBLOCK_ANCHORS[0]!),
-        this.createUnit('swat_roadblock', false, ROADBLOCK_ANCHORS[1]!),
-        this.createUnit('swat_roadblock', false, ROADBLOCK_ANCHORS[3]!),
-        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 80, 0.4)),
-        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 95, 2.5)),
-        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 105, 4.6)),
-        this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 120, 1.5)),
-        this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 125, 3.6))
+      this.addUnit(this.createUnit('swat_roadblock', false, ROADBLOCK_ANCHORS[0]!));
+      this.addUnit(this.createUnit('swat_roadblock', false, ROADBLOCK_ANCHORS[1]!));
+      this.addUnit(this.createUnit('swat_roadblock', false, ROADBLOCK_ANCHORS[3]!));
+      this.addUnit(
+        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 80, 0.4))
       );
+      this.addUnit(
+        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 95, 2.5))
+      );
+      this.addUnit(
+        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 105, 4.6))
+      );
+      this.addUnit(this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 120, 1.5)));
+      this.addUnit(this.createUnit('patrol_cruiser', false, this.offsetNearRoad(lkp, 125, 3.6)));
     } else {
-      // 5 Stars: Police Helicopter with searchlight + SWAT Roadblocks + Interceptors
-      this.units.push(
+      this.addUnit(
         this.createUnit('police_helicopter', false, {
           x: lkp.x + 65,
           y: 45,
           z: lkp.z - 65,
-        }),
-        this.createUnit('swat_roadblock', false, ROADBLOCK_ANCHORS[0]!),
-        this.createUnit('swat_roadblock', false, ROADBLOCK_ANCHORS[1]!),
-        this.createUnit('swat_roadblock', false, ROADBLOCK_ANCHORS[4]!),
-        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 75, 0.3)),
-        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 85, 1.9)),
-        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 95, 3.5)),
+        })
+      );
+      this.addUnit(this.createUnit('swat_roadblock', false, ROADBLOCK_ANCHORS[0]!));
+      this.addUnit(this.createUnit('swat_roadblock', false, ROADBLOCK_ANCHORS[1]!));
+      this.addUnit(this.createUnit('swat_roadblock', false, ROADBLOCK_ANCHORS[4]!));
+      this.addUnit(
+        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 75, 0.3))
+      );
+      this.addUnit(
+        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 85, 1.9))
+      );
+      this.addUnit(
+        this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 95, 3.5))
+      );
+      this.addUnit(
         this.createUnit('tactical_interceptor', false, this.offsetNearRoad(lkp, 105, 5.1))
       );
     }
@@ -428,7 +473,6 @@ export class WantedSystem {
     };
     const nearest = this.roadGraph.findNearestNode(raw);
     if (!nearest) return raw;
-    // Blend 65% toward nearest road node so units spawn on/near drivable streets
     return {
       x: raw.x * 0.35 + nearest.position.x * 0.65,
       y: nearest.position.y,
@@ -461,7 +505,7 @@ export class WantedSystem {
       case 'swat_roadblock':
         rangeMeters = 58;
         halfAngleRad = 0.7;
-        maxSpeedMs = 0; // Stationary fortified roadblock
+        maxSpeedMs = 0;
         break;
       case 'police_helicopter':
         rangeMeters = 140;
@@ -473,30 +517,55 @@ export class WantedSystem {
     const dx = this.lastKnownPosition.x - pos.x;
     const dz = this.lastKnownPosition.z - pos.z;
     const len = Math.hypot(dx, dz) || 1;
+    const position = { x: pos.x, y: pos.y, z: pos.z };
+    const forward = { x: dx / len, y: unitType === 'police_helicopter' ? -0.45 : 0, z: dz / len };
+    const headingRad = Math.atan2(forward.x, forward.z);
+    const sirenActive = !isAmbient && unitType !== 'foot_officer';
+    const searchlightTarget =
+      unitType === 'police_helicopter'
+        ? {
+            x: this.lastKnownPosition.x,
+            y: this.lastKnownPosition.y,
+            z: this.lastKnownPosition.z,
+          }
+        : null;
+
+    const renderSnapshot: MutablePoliceRenderSnapshot = {
+      entityId: id,
+      unitType,
+      position,
+      headingRad,
+      speedMs: 0,
+      sirenActive,
+      searchlightTarget,
+    };
 
     return {
       entityId: id,
       unitType,
       isAmbient,
-      position: { x: pos.x, y: pos.y, z: pos.z },
-      forward: { x: dx / len, y: unitType === 'police_helicopter' ? -0.45 : 0, z: dz / len },
+      position,
+      forward,
       rangeMeters,
       halfAngleRad,
       maxSpeedMs,
+      currentSpeedMs: 0,
       hasLineOfSightToPlayer: false,
       patrolAngle: this.rng.range(0, Math.PI * 2),
       routeWaypoints: [],
       routeIndex: 0,
       repathTimer: 0,
+      searchlightTarget,
+      renderSnapshot,
     };
   }
 
   private updateUnitsMovement(dt: number): void {
     for (let i = 0; i < this.units.length; i++) {
       const unit = this.units[i]!;
+      unit.currentSpeedMs = 0;
 
       if (unit.unitType === 'swat_roadblock') {
-        // Orient roadblock vision cone toward player/LKP along road axis
         const dx = this.lastKnownPosition.x - unit.position.x;
         const dz = this.lastKnownPosition.z - unit.position.z;
         const len = Math.hypot(dx, dz);
@@ -504,23 +573,23 @@ export class WantedSystem {
           unit.forward.x = dx / len;
           unit.forward.y = 0;
           unit.forward.z = dz / len;
+          unit.renderSnapshot.headingRad = Math.atan2(unit.forward.x, unit.forward.z);
         }
+        unit.renderSnapshot.speedMs = 0;
         continue;
       }
 
       if (unit.unitType === 'police_helicopter') {
-        // Orbit around LKP at 45m altitude with sweeping searchlight cone
         unit.patrolAngle += dt * 0.45;
         const orbitRadius = this.isSearching ? Math.max(45, this.searchRadiusMeters * 0.6) : 35;
         const targetX = this.lastKnownPosition.x + Math.cos(unit.patrolAngle) * orbitRadius;
         const targetZ = this.lastKnownPosition.z + Math.sin(unit.patrolAngle) * orbitRadius;
         this.steerDirectly(unit, { x: targetX, y: 45, z: targetZ }, unit.maxSpeedMs, dt);
 
-        // Aim searchlight downward toward LKP / player
         const aimTarget = this.isSearching
           ? {
               x: this.lastKnownPosition.x + Math.cos(unit.patrolAngle * 1.7) * 18,
-              y: 0,
+              y: 2,
               z: this.lastKnownPosition.z + Math.sin(unit.patrolAngle * 1.7) * 18,
             }
           : this.playerPos;
@@ -531,28 +600,34 @@ export class WantedSystem {
         unit.forward.x = lx / lLen;
         unit.forward.y = ly / lLen;
         unit.forward.z = lz / lLen;
+
+        if (unit.searchlightTarget) {
+          unit.searchlightTarget.x = aimTarget.x;
+          unit.searchlightTarget.y = aimTarget.y;
+          unit.searchlightTarget.z = aimTarget.z;
+        }
+        unit.renderSnapshot.headingRad = Math.atan2(unit.forward.x, unit.forward.z);
+        unit.renderSnapshot.speedMs = unit.currentSpeedMs;
         continue;
       }
 
       if (unit.isAmbient) {
-        // Gentle patrol loop around Vice Strip
         unit.patrolAngle += dt * 0.25;
-        const centerX = unit.unitType === 'foot_officer' ? 280 : 180;
+        const centerX = unit.unitType === 'foot_officer' ? 262 : 192;
         const centerZ = unit.unitType === 'foot_officer' ? 80 : -80;
         const rad = unit.unitType === 'foot_officer' ? 24 : 75;
         const target: Vec3 = {
           x: centerX + Math.cos(unit.patrolAngle) * rad,
-          y: 0,
+          y: 2,
           z: centerZ + Math.sin(unit.patrolAngle) * rad,
         };
         this.steerDirectly(unit, target, unit.maxSpeedMs * 0.4, dt);
+        unit.renderSnapshot.speedMs = unit.currentSpeedMs;
         continue;
       }
 
-      // Active ground pursuit / PIT interception / LKP search
       let targetPos: Vec3 = this.lastKnownPosition;
       if (unit.unitType === 'tactical_interceptor' && !this.isSearching) {
-        // PIT intercept lead point ahead of player velocity
         targetPos = {
           x: this.playerPos.x + this.playerVel.x * 1.1,
           y: this.playerPos.y,
@@ -589,7 +664,6 @@ export class WantedSystem {
         if (distToTarget > stopDistance) {
           this.steerDirectly(unit, targetPos, unit.maxSpeedMs, dt);
         } else {
-          // Face target closely
           const dx = targetPos.x - unit.position.x;
           const dz = targetPos.z - unit.position.z;
           const len = Math.hypot(dx, dz);
@@ -597,9 +671,11 @@ export class WantedSystem {
             unit.forward.x = dx / len;
             unit.forward.y = 0;
             unit.forward.z = dz / len;
+            unit.renderSnapshot.headingRad = Math.atan2(unit.forward.x, unit.forward.z);
           }
         }
       }
+      unit.renderSnapshot.speedMs = unit.currentSpeedMs;
     }
   }
 
@@ -613,7 +689,10 @@ export class WantedSystem {
     const dy = target.y - unit.position.y;
     const dz = target.z - unit.position.z;
     const dist = Math.hypot(dx, dy, dz);
-    if (dist < 0.05) return;
+    if (dist < 0.05) {
+      unit.currentSpeedMs = 0;
+      return;
+    }
 
     const inv = 1 / dist;
     const dirX = dx * inv;
@@ -624,12 +703,14 @@ export class WantedSystem {
     unit.position.x += dirX * step;
     unit.position.y += dirY * step;
     unit.position.z += dirZ * step;
+    unit.currentSpeedMs = step / dt;
 
     if (unit.unitType !== 'police_helicopter') {
       const lenXZ = Math.hypot(dx, dz) || 1;
       unit.forward.x = dx / lenXZ;
       unit.forward.y = 0;
       unit.forward.z = dz / lenXZ;
+      unit.renderSnapshot.headingRad = Math.atan2(unit.forward.x, unit.forward.z);
     }
   }
 
@@ -680,7 +761,6 @@ export class WantedSystem {
         continue;
       }
 
-      // Check building AABB occlusion for real Line of Sight
       let occluded = false;
       for (let b = 0; b < CITY_OCCLUDER_BLOCKS.length; b++) {
         if (segmentIntersectsAABB(unitEye, playerEye, CITY_OCCLUDER_BLOCKS[b]!)) {

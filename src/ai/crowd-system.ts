@@ -22,6 +22,24 @@ export interface PedestrianSnapshot {
   readonly position: Vec3;
 }
 
+export interface PedestrianRenderSnapshot {
+  readonly entityId: EntityId;
+  readonly position: Vec3;
+  readonly headingRad: number;
+  readonly speedMs: number;
+  readonly state: PedestrianBehaviorState;
+  readonly styleIndex: number;
+}
+
+interface MutablePedestrianRenderSnapshot {
+  readonly entityId: EntityId;
+  readonly position: Vec3;
+  headingRad: number;
+  speedMs: number;
+  state: PedestrianBehaviorState;
+  readonly styleIndex: number;
+}
+
 interface PedestrianAgent {
   readonly entityId: EntityId;
   edgeId: RoadEdgeId;
@@ -32,6 +50,8 @@ interface PedestrianAgent {
   stateTimer: number;
   decisionTimer: number;
   walkSpeedMs: number;
+  headingRad: number;
+  currentSpeedMs: number;
   fleeDirX: number;
   fleeDirZ: number;
   shelterTarget: Vec3 | null;
@@ -41,6 +61,7 @@ interface PedestrianAgent {
     state: PedestrianBehaviorState;
     readonly position: Vec3;
   };
+  readonly renderSnapshot: MutablePedestrianRenderSnapshot;
 }
 
 const DEFAULT_MAX_PEDESTRIANS = 72;
@@ -56,10 +77,11 @@ export class CrowdSystem {
   private readonly maxPedestrians: number;
   private readonly agents: PedestrianAgent[] = [];
   private readonly snapshots: PedestrianSnapshot[] = [];
+  private readonly renderSnapshots: PedestrianRenderSnapshot[] = [];
   private readonly sidewalkEdges: RoadEdge[] = [];
 
   private weather: WeatherType = 'clear';
-  private playerPos: Vec3 = { x: 280, y: 0, z: 0 };
+  private playerPos: Vec3 = { x: 262, y: 2, z: 22 };
   private playerVel: Vec3 = { x: 0, y: 0, z: 0 };
   private playerInVehicle = false;
 
@@ -80,36 +102,74 @@ export class CrowdSystem {
   public init(): void {
     this.agents.length = 0;
     this.snapshots.length = 0;
+    this.renderSnapshots.length = 0;
     this.sidewalkEdges.length = 0;
 
     const allEdges = this.roadGraph.getAllEdges();
+    const oceanDriveSidewalks: RoadEdge[] = [];
+
     for (let i = 0; i < allEdges.length; i++) {
       const edge = allEdges[i]!;
-      if (!edge.isBridge) {
-        this.sidewalkEdges.push(edge);
+      if (edge.isBridge) continue;
+      this.sidewalkEdges.push(edge);
+
+      const from = this.roadGraph.getNode(edge.fromNodeId);
+      const to = this.roadGraph.getNode(edge.toNodeId);
+      if (!from || !to) continue;
+      const midX = (from.position.x + to.position.x) * 0.5;
+      const midZ = (from.position.z + to.position.z) * 0.5;
+      if (midX >= 190 && midX <= 280 && Math.abs(midZ) <= 220) {
+        oceanDriveSidewalks.push(edge);
       }
     }
     if (this.sidewalkEdges.length === 0) return;
 
+    const oceanPriorityCount = Math.min(
+      18,
+      Math.floor(this.maxPedestrians * 0.35),
+      oceanDriveSidewalks.length > 0 ? this.maxPedestrians : 0
+    );
+
     for (let i = 0; i < this.maxPedestrians; i++) {
-      const edge = this.sidewalkEdges[(i * 7) % this.sidewalkEdges.length]!;
+      const edge =
+        i < oceanPriorityCount
+          ? oceanDriveSidewalks[i % oceanDriveSidewalks.length]!
+          : this.sidewalkEdges[(i * 7) % this.sidewalkEdges.length]!;
       const entityId = asEntityId(BASE_PED_ENTITY_ID + i);
-      const pos = { x: 0, y: 0, z: 0 };
+      const pos = { x: 0, y: 2, z: 0 };
 
       const initialStateRoll = this.rng.next();
       const initialState: PedestrianBehaviorState =
         initialStateRoll < 0.78 ? 'wandering' : initialStateRoll < 0.9 ? 'using_phone' : 'conversing';
 
+      const walkSpeedMs = this.rng.range(1.2, 1.65);
+      const initialSpeedMs = initialState === 'wandering' ? walkSpeedMs : 0;
+      const styleIndex = (i + this.rng.int(0, 6)) % 6;
+
+      const renderSnap: MutablePedestrianRenderSnapshot = {
+        entityId,
+        position: pos,
+        headingRad: 0,
+        speedMs: initialSpeedMs,
+        state: initialState,
+        styleIndex,
+      };
+
       const agent: PedestrianAgent = {
         entityId,
         edgeId: edge.id,
-        progressMeters: this.rng.range(8, Math.max(10, edge.lengthMeters - 8)),
+        progressMeters:
+          i < oceanPriorityCount
+            ? 14 + ((i * 23) % Math.max(20, Math.floor(edge.lengthMeters - 20)))
+            : this.rng.range(8, Math.max(10, edge.lengthMeters - 8)),
         sideSign: i % 2 === 0 ? 1 : -1,
         directionSign: i % 3 === 0 ? -1 : 1,
         state: initialState,
         stateTimer: initialState === 'wandering' ? 0 : this.rng.range(3.0, 7.0),
         decisionTimer: this.rng.range(4.0, 12.0),
-        walkSpeedMs: this.rng.range(1.2, 1.65),
+        walkSpeedMs,
+        headingRad: 0,
+        currentSpeedMs: initialSpeedMs,
         fleeDirX: 0,
         fleeDirZ: 1,
         shelterTarget: null,
@@ -119,11 +179,13 @@ export class CrowdSystem {
           state: initialState,
           position: pos,
         },
+        renderSnapshot: renderSnap,
       };
 
       this.syncSidewalkPosition(agent, edge);
       this.agents.push(agent);
       this.snapshots.push(agent.snapshot);
+      this.renderSnapshots.push(renderSnap);
     }
   }
 
@@ -152,7 +214,8 @@ export class CrowdSystem {
           agent.state = 'wandering';
           agent.shelterTarget = null;
           agent.decisionTimer = this.rng.range(4.0, 10.0);
-          agent.snapshot.state = 'wandering';
+          agent.currentSpeedMs = agent.walkSpeedMs;
+          this.syncRenderSnapshot(agent);
         }
       }
     }
@@ -177,7 +240,8 @@ export class CrowdSystem {
       if (agent.entityId === entityId) {
         agent.state = 'ragdolled';
         agent.stateTimer = durationSeconds;
-        agent.snapshot.state = 'ragdolled';
+        agent.currentSpeedMs = 0;
+        this.syncRenderSnapshot(agent);
         return true;
       }
     }
@@ -197,10 +261,10 @@ export class CrowdSystem {
       if (this.playerInVehicle && playerSpeed > 12.0) {
         const dSq = distSqXZ(agent.position, this.playerPos);
         if (dSq < 10.24 && agent.state !== 'ragdolled') {
-          // < 3.2m impact -> ragdoll!
           agent.state = 'ragdolled';
           agent.stateTimer = 3.5;
-          agent.snapshot.state = 'ragdolled';
+          agent.currentSpeedMs = 0;
+          this.syncRenderSnapshot(agent);
           continue;
         }
         if (dSq < 196 && playerSpeed > 18.0 && agent.state !== 'ragdolled' && agent.state !== 'fleeing') {
@@ -210,9 +274,12 @@ export class CrowdSystem {
 
       switch (agent.state) {
         case 'ragdolled': {
+          agent.currentSpeedMs = 0;
           agent.stateTimer -= dt;
           if (agent.stateTimer <= 0) {
             this.enterFleeState(agent, this.playerPos);
+          } else {
+            this.syncRenderSnapshot(agent);
           }
           break;
         }
@@ -220,6 +287,8 @@ export class CrowdSystem {
         case 'fleeing': {
           agent.stateTimer -= dt;
           const fleeSpeed = 5.2;
+          agent.currentSpeedMs = fleeSpeed;
+          agent.headingRad = Math.atan2(agent.fleeDirX, agent.fleeDirZ);
           agent.position.x = clamp(agent.position.x + agent.fleeDirX * fleeSpeed * dt, -720, 330);
           agent.position.z = clamp(agent.position.z + agent.fleeDirZ * fleeSpeed * dt, -600, 600);
           if (agent.stateTimer <= 0) {
@@ -228,6 +297,8 @@ export class CrowdSystem {
             } else {
               this.reattachToNearestSidewalk(agent);
             }
+          } else {
+            this.syncRenderSnapshot(agent);
           }
           break;
         }
@@ -248,7 +319,12 @@ export class CrowdSystem {
             const moveDist = Math.min(dist - 2.0, 2.9 * dt);
             agent.position.x += (dx / dist) * moveDist;
             agent.position.z += (dz / dist) * moveDist;
+            agent.headingRad = Math.atan2(dx, dz);
+            agent.currentSpeedMs = 2.9;
+          } else {
+            agent.currentSpeedMs = 0;
           }
+          this.syncRenderSnapshot(agent);
           break;
         }
 
@@ -258,12 +334,14 @@ export class CrowdSystem {
             this.enterShelterState(agent);
             break;
           }
+          agent.currentSpeedMs = 0;
           agent.stateTimer -= dt;
           if (agent.stateTimer <= 0) {
             agent.state = 'wandering';
             agent.decisionTimer = this.rng.range(5.0, 12.0);
-            agent.snapshot.state = 'wandering';
+            agent.currentSpeedMs = agent.walkSpeedMs;
           }
+          this.syncRenderSnapshot(agent);
           break;
         }
 
@@ -272,27 +350,29 @@ export class CrowdSystem {
             this.enterShelterState(agent);
             break;
           }
+          agent.currentSpeedMs = agent.walkSpeedMs;
           this.advanceAlongSidewalk(agent, dt);
           agent.decisionTimer -= dt;
           if (agent.decisionTimer <= 0) {
             agent.decisionTimer = this.rng.range(6.0, 14.0);
-            // Check nearby wandering pedestrian for conversation
             const partner = this.findNearbyWanderingPartner(agent, i);
             if (partner !== null) {
               const duration = this.rng.range(4.5, 8.0);
               agent.state = 'conversing';
               agent.stateTimer = duration;
-              agent.snapshot.state = 'conversing';
+              agent.currentSpeedMs = 0;
 
               partner.state = 'conversing';
               partner.stateTimer = duration;
-              partner.snapshot.state = 'conversing';
+              partner.currentSpeedMs = 0;
+              this.syncRenderSnapshot(partner);
             } else if (this.rng.next() < 0.35) {
               agent.state = 'using_phone';
               agent.stateTimer = this.rng.range(4.0, 7.5);
-              agent.snapshot.state = 'using_phone';
+              agent.currentSpeedMs = 0;
             }
           }
+          this.syncRenderSnapshot(agent);
           break;
         }
       }
@@ -303,10 +383,22 @@ export class CrowdSystem {
     return this.snapshots;
   }
 
+  public getPedestrianRenderSnapshot(): readonly PedestrianRenderSnapshot[] {
+    return this.renderSnapshots;
+  }
+
   public dispose(): void {
     this.agents.length = 0;
     this.snapshots.length = 0;
+    this.renderSnapshots.length = 0;
     this.sidewalkEdges.length = 0;
+  }
+
+  private syncRenderSnapshot(agent: PedestrianAgent): void {
+    agent.snapshot.state = agent.state;
+    agent.renderSnapshot.state = agent.state;
+    agent.renderSnapshot.headingRad = agent.headingRad;
+    agent.renderSnapshot.speedMs = agent.currentSpeedMs;
   }
 
   private enterFleeState(agent: PedestrianAgent, threatOrigin: Vec3): void {
@@ -323,9 +415,11 @@ export class CrowdSystem {
     }
     agent.fleeDirX = dx;
     agent.fleeDirZ = dz;
+    agent.headingRad = Math.atan2(dx, dz);
+    agent.currentSpeedMs = 5.2;
     agent.state = 'fleeing';
     agent.stateTimer = this.rng.range(7.5, 12.0);
-    agent.snapshot.state = 'fleeing';
+    this.syncRenderSnapshot(agent);
   }
 
   private enterShelterState(agent: PedestrianAgent): void {
@@ -341,7 +435,8 @@ export class CrowdSystem {
     }
     agent.shelterTarget = bestAnchor;
     agent.state = 'seeking_shelter';
-    agent.snapshot.state = 'seeking_shelter';
+    agent.currentSpeedMs = 2.9;
+    this.syncRenderSnapshot(agent);
   }
 
   private reattachToNearestSidewalk(agent: PedestrianAgent): void {
@@ -361,7 +456,8 @@ export class CrowdSystem {
     }
     agent.state = 'wandering';
     agent.decisionTimer = this.rng.range(4.0, 10.0);
-    agent.snapshot.state = 'wandering';
+    agent.currentSpeedMs = agent.walkSpeedMs;
+    this.syncRenderSnapshot(agent);
   }
 
   private findNearbyWanderingPartner(
@@ -435,6 +531,7 @@ export class CrowdSystem {
 
     const t = clamp(agent.progressMeters / Math.max(edge.lengthMeters, 0.001), 0, 1);
     const dx = toNode.position.x - fromNode.position.x;
+    const dy = toNode.position.y - fromNode.position.y;
     const dz = toNode.position.z - fromNode.position.z;
     const lenXZ = Math.hypot(dx, dz) || 1;
     const rightX = -dz / lenXZ;
@@ -442,7 +539,9 @@ export class CrowdSystem {
 
     const sidewalkOffset = (edge.laneCount * 3.2 + 2.8) * agent.sideSign;
     agent.position.x = fromNode.position.x + dx * t + rightX * sidewalkOffset;
-    agent.position.y = fromNode.position.y;
+    agent.position.y = fromNode.position.y + dy * t;
     agent.position.z = fromNode.position.z + dz * t + rightZ * sidewalkOffset;
+    agent.headingRad = Math.atan2(dx * agent.directionSign, dz * agent.directionSign);
+    agent.renderSnapshot.headingRad = agent.headingRad;
   }
 }

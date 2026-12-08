@@ -66,6 +66,8 @@ interface ChunkBlueprint {
   readonly streetlamps: PlacementTransform[];
   readonly decoBlocks: PlacementTransform[];
   readonly downtownBlocks: PlacementTransform[];
+  readonly yellowStripes: PlacementTransform[];
+  readonly whiteDashes: PlacementTransform[];
 }
 
 interface ChunkRuntimeEntry {
@@ -109,12 +111,105 @@ function generateChunkBlueprint(coord: ChunkCoord, bounds: AABB, district: Distr
   const streetlamps: PlacementTransform[] = [];
   const decoBlocks: PlacementTransform[] = [];
   const downtownBlocks: PlacementTransform[] = [];
+  const yellowStripes: PlacementTransform[] = [];
+  const whiteDashes: PlacementTransform[] = [];
 
   const seed = coord.gridX * 73856093 ^ coord.gridZ * 19349663;
   const rng = createSeededRng(seed);
 
   const cx = (bounds.min.x + bounds.max.x) * 0.5;
   const cz = (bounds.min.z + bounds.max.z) * 0.5;
+
+  // Road lane markings (double-yellow centerlines + white dashed lane dividers)
+  if (district === 'vice_strip' || district === 'downtown_island') {
+    const nsRoadXs =
+      district === 'vice_strip'
+        ? [VICE_ROAD_LAYOUT.OCEAN_DRIVE_X, VICE_ROAD_LAYOUT.WEST_STRIP_X]
+        : [
+            VICE_ROAD_LAYOUT.DOWNTOWN_AVE_A_X,
+            VICE_ROAD_LAYOUT.DOWNTOWN_AVE_B_X,
+            VICE_ROAD_LAYOUT.DOWNTOWN_AVE_C_X,
+          ];
+
+    for (const rx of nsRoadXs) {
+      if (bounds.min.x <= rx + 2 && bounds.max.x >= rx - 2) {
+        for (let z = bounds.min.z + 6; z < bounds.max.z; z += 12) {
+          if (nearCrossStreet(z, 13)) continue;
+          // Double-yellow centerline
+          yellowStripes.push(
+            {
+              x: rx - 0.16,
+              y: LAND_ELEVATION_Y + 0.03,
+              z,
+              rotY: 0,
+              scaleX: 0.14,
+              scaleY: 0.02,
+              scaleZ: 11.8,
+            },
+            {
+              x: rx + 0.16,
+              y: LAND_ELEVATION_Y + 0.03,
+              z,
+              rotY: 0,
+              scaleX: 0.14,
+              scaleY: 0.02,
+              scaleZ: 11.8,
+            }
+          );
+          // White dashed lane dividers on 4-lane main boulevards
+          if (rx === VICE_ROAD_LAYOUT.OCEAN_DRIVE_X || rx === VICE_ROAD_LAYOUT.WEST_STRIP_X || rx === VICE_ROAD_LAYOUT.DOWNTOWN_AVE_A_X) {
+            whiteDashes.push(
+              {
+                x: rx - 5.5,
+                y: LAND_ELEVATION_Y + 0.03,
+                z,
+                rotY: 0,
+                scaleX: 0.14,
+                scaleY: 0.02,
+                scaleZ: 4.4,
+              },
+              {
+                x: rx + 5.5,
+                y: LAND_ELEVATION_Y + 0.03,
+                z,
+                rotY: 0,
+                scaleX: 0.14,
+                scaleY: 0.02,
+                scaleZ: 4.4,
+              }
+            );
+          }
+        }
+      }
+    }
+
+    // East-West cross-street yellow centerlines
+    for (const czRoad of VICE_ROAD_LAYOUT.CROSS_STREETS_Z) {
+      if (bounds.min.z <= czRoad + 2 && bounds.max.z >= czRoad - 2) {
+        const minLandX = Math.max(bounds.min.x, district === 'vice_strip' ? 60 : -768);
+        const maxLandX = Math.min(bounds.max.x, district === 'vice_strip' ? 290 : -140);
+        for (let x = minLandX + 6; x < maxLandX; x += 12) {
+          let nearNs = false;
+          for (const rx of nsRoadXs) {
+            if (Math.abs(x - rx) < 13) {
+              nearNs = true;
+              break;
+            }
+          }
+          if (nearNs) continue;
+          yellowStripes.push({
+            x,
+            y: LAND_ELEVATION_Y + 0.03,
+            z: czRoad,
+            rotY: Math.PI * 0.5,
+            scaleX: 0.22,
+            scaleY: 0.02,
+            scaleZ: 11.5,
+          });
+        }
+      }
+    }
+  }
 
   if (district === 'vice_strip') {
     // Palms & Art Deco streetlamps lining Ocean Drive (X ~ 246 / 278) & West Strip (X ~ 106 / 138)
@@ -247,7 +342,7 @@ function generateChunkBlueprint(coord: ChunkCoord, bounds: AABB, district: Distr
     }
   }
 
-  return { palms, streetlamps, decoBlocks, downtownBlocks };
+  return { palms, streetlamps, decoBlocks, downtownBlocks, yellowStripes, whiteDashes };
 }
 
 export class QuadtreeChunkStreamer {
@@ -269,6 +364,8 @@ export class QuadtreeChunkStreamer {
   private readonly lampBulbInstanced: THREE.InstancedMesh;
   private readonly decoBuildingInstanced: THREE.InstancedMesh;
   private readonly downtownTowerInstanced: THREE.InstancedMesh;
+  private readonly yellowStripeInstanced: THREE.InstancedMesh;
+  private readonly whiteDashInstanced: THREE.InstancedMesh;
 
   private readonly sharedTerrainMaterial: THREE.MeshStandardMaterial;
   private readonly sharedHlodMaterial: THREE.MeshStandardMaterial;
@@ -289,8 +386,8 @@ export class QuadtreeChunkStreamer {
 
     this.sharedTerrainMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.72,
-      metalness: 0.08,
+      roughness: 0.58,
+      metalness: 0.12,
     });
     this.sharedHlodMaterial = new THREE.MeshStandardMaterial({
       color: 0xc2b8cf,
@@ -342,13 +439,39 @@ export class QuadtreeChunkStreamer {
     this.decoBuildingInstanced.frustumCulled = false;
     this.downtownTowerInstanced.frustumCulled = false;
 
+    const stripeGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.yellowStripeInstanced = new THREE.InstancedMesh(
+      stripeGeo,
+      new THREE.MeshStandardMaterial({
+        color: 0xffd028,
+        emissive: 0xffb800,
+        emissiveIntensity: 0.25,
+        roughness: 0.5,
+      }),
+      1024
+    );
+    this.whiteDashInstanced = new THREE.InstancedMesh(
+      stripeGeo,
+      new THREE.MeshStandardMaterial({
+        color: 0xf4f7fc,
+        emissive: 0xdce6f5,
+        emissiveIntensity: 0.22,
+        roughness: 0.48,
+      }),
+      1024
+    );
+    this.yellowStripeInstanced.frustumCulled = false;
+    this.whiteDashInstanced.frustumCulled = false;
+
     this.rootGroup.add(
       this.palmTrunkInstanced,
       this.palmCanopyInstanced,
       this.lampPoleInstanced,
       this.lampBulbInstanced,
       this.decoBuildingInstanced,
-      this.downtownTowerInstanced
+      this.downtownTowerInstanced,
+      this.yellowStripeInstanced,
+      this.whiteDashInstanced
     );
 
     // Build Depth-4 Quadtree (16x16 = 256 leaf chunks of 96m x 96m)
@@ -700,17 +823,39 @@ export class QuadtreeChunkStreamer {
     this.eventBus?.emit('chunk:unloaded', { chunkKey: entry.descriptor.key });
   }
 
-  /** Packs all active LOD0/LOD1 palms, streetlamps, and LOD1 modular blocks into 6 InstancedMesh draw calls. */
+  /** Packs all active LOD0/LOD1 palms, streetlamps, road stripes, and LOD1 modular blocks into 8 InstancedMesh draw calls. */
   private rebuildInstancedBatches(): void {
     let palmCount = 0;
     let lampCount = 0;
     let decoCount = 0;
     let downtownCount = 0;
+    let yellowCount = 0;
+    let whiteCount = 0;
 
     for (const entry of this.chunks.values()) {
       if (entry.descriptor.state !== 'active' || entry.descriptor.lod === 2) continue;
 
       const bp = entry.blueprint;
+      for (const s of bp.yellowStripes) {
+        if (yellowCount >= 1024) break;
+        this.dummyMatrix.position.set(s.x, s.y, s.z);
+        this.dummyMatrix.rotation.set(0, s.rotY, 0);
+        this.dummyMatrix.scale.set(s.scaleX, s.scaleY, s.scaleZ);
+        this.dummyMatrix.updateMatrix();
+        this.yellowStripeInstanced.setMatrixAt(yellowCount, this.dummyMatrix.matrix);
+        yellowCount++;
+      }
+
+      for (const w of bp.whiteDashes) {
+        if (whiteCount >= 1024) break;
+        this.dummyMatrix.position.set(w.x, w.y, w.z);
+        this.dummyMatrix.rotation.set(0, w.rotY, 0);
+        this.dummyMatrix.scale.set(w.scaleX, w.scaleY, w.scaleZ);
+        this.dummyMatrix.updateMatrix();
+        this.whiteDashInstanced.setMatrixAt(whiteCount, this.dummyMatrix.matrix);
+        whiteCount++;
+      }
+
       for (const p of bp.palms) {
         if (palmCount >= 512) break;
         this.dummyMatrix.position.set(p.x, p.y, p.z);
@@ -762,6 +907,8 @@ export class QuadtreeChunkStreamer {
     this.lampBulbInstanced.count = lampCount;
     this.decoBuildingInstanced.count = decoCount;
     this.downtownTowerInstanced.count = downtownCount;
+    this.yellowStripeInstanced.count = yellowCount;
+    this.whiteDashInstanced.count = whiteCount;
 
     this.palmTrunkInstanced.instanceMatrix.needsUpdate = true;
     this.palmCanopyInstanced.instanceMatrix.needsUpdate = true;
@@ -769,6 +916,8 @@ export class QuadtreeChunkStreamer {
     this.lampBulbInstanced.instanceMatrix.needsUpdate = true;
     this.decoBuildingInstanced.instanceMatrix.needsUpdate = true;
     this.downtownTowerInstanced.instanceMatrix.needsUpdate = true;
+    this.yellowStripeInstanced.instanceMatrix.needsUpdate = true;
+    this.whiteDashInstanced.instanceMatrix.needsUpdate = true;
   }
 
   attachDynamicEntityToChunk(_entityId: EntityId, _worldX: number, _worldZ: number): void {
@@ -791,6 +940,8 @@ export class QuadtreeChunkStreamer {
     this.lampBulbInstanced.dispose();
     this.decoBuildingInstanced.dispose();
     this.downtownTowerInstanced.dispose();
+    this.yellowStripeInstanced.dispose();
+    this.whiteDashInstanced.dispose();
     this.sharedTerrainMaterial.dispose();
     this.sharedHlodMaterial.dispose();
     this.rootGroup.clear();

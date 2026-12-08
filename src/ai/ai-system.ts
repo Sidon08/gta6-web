@@ -12,9 +12,12 @@ import type {
   WeatherType,
 } from '../core/contracts/index.js';
 import { CrowdSystem } from './crowd-system.js';
+import type { PedestrianRenderSnapshot } from './crowd-system.js';
 import { RoadGraph } from './road-graph.js';
 import { TrafficSystem } from './traffic-system.js';
+import type { TrafficRenderSnapshot } from './traffic-system.js';
 import { WantedSystem } from './wanted-system.js';
+import type { PoliceRenderSnapshot } from './wanted-system.js';
 
 export interface AISystemOptions {
   readonly eventBus?: IEventBus | undefined;
@@ -211,6 +214,18 @@ export class AISystem implements IAISystem {
     readonly position: Vec3;
   }[] {
     return this.crowd.getPedestrianStatesSnapshot();
+  }
+
+  public getTrafficRenderSnapshot(): readonly TrafficRenderSnapshot[] {
+    return this.traffic.getTrafficRenderSnapshot();
+  }
+
+  public getPedestrianRenderSnapshot(): readonly PedestrianRenderSnapshot[] {
+    return this.crowd.getPedestrianRenderSnapshot();
+  }
+
+  public getPoliceRenderSnapshot(): readonly PoliceRenderSnapshot[] {
+    return this.wanted.getPoliceRenderSnapshot();
   }
 
   public dispose(): void {

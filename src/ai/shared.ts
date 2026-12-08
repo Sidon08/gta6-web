@@ -133,29 +133,24 @@ export function segmentIntersectsAABB(origin: Vec3, target: Vec3, box: AABB): bo
 
 /**
  * Representative Art Deco & Downtown city block AABBs placed cleanly inside
- * street blocks (avoiding road corridors) for real police Line-of-Sight occlusion.
+ * street blocks (avoiding Ocean Drive X=262, West Strip X=122, and Downtown avenues)
+ * for real police Line-of-Sight occlusion.
  */
 export const CITY_OCCLUDER_BLOCKS: readonly AABB[] = [
-  // Vice Strip Art Deco blocks between X=180..280 and X=95..180
-  { min: { x: 196, y: 0, z: -296 }, max: { x: 264, y: 26, z: -184 } },
-  { min: { x: 196, y: 0, z: -136 }, max: { x: 264, y: 30, z: -24 } },
-  { min: { x: 196, y: 0, z: 24 }, max: { x: 264, y: 28, z: 136 } },
-  { min: { x: 196, y: 0, z: 184 }, max: { x: 264, y: 24, z: 296 } },
-  { min: { x: 112, y: 0, z: -296 }, max: { x: 164, y: 24, z: -184 } },
-  { min: { x: 112, y: 0, z: -136 }, max: { x: 164, y: 28, z: -24 } },
-  { min: { x: 112, y: 0, z: 24 }, max: { x: 164, y: 26, z: 136 } },
-  { min: { x: 112, y: 0, z: 184 }, max: { x: 164, y: 22, z: 296 } },
-  // Downtown Vice Island skyscraper blocks between X=-640..-160
-  { min: { x: -300, y: 0, z: -296 }, max: { x: -180, y: 55, z: -184 } },
-  { min: { x: -300, y: 0, z: -136 }, max: { x: -180, y: 65, z: -24 } },
-  { min: { x: -300, y: 0, z: 24 }, max: { x: -180, y: 60, z: 136 } },
-  { min: { x: -300, y: 0, z: 184 }, max: { x: -180, y: 50, z: 296 } },
-  { min: { x: -460, y: 0, z: -296 }, max: { x: -340, y: 72, z: -184 } },
-  { min: { x: -460, y: 0, z: -136 }, max: { x: -340, y: 80, z: -24 } },
-  { min: { x: -460, y: 0, z: 24 }, max: { x: -340, y: 75, z: 136 } },
-  { min: { x: -460, y: 0, z: 184 }, max: { x: -340, y: 62, z: 296 } },
-  { min: { x: -620, y: 0, z: -136 }, max: { x: -500, y: 58, z: -24 } },
-  { min: { x: -620, y: 0, z: 24 }, max: { x: -500, y: 54, z: 136 } },
+  // Vice Strip Art Deco blocks between X=122 and X=262
+  { min: { x: 142, y: 0, z: -360 }, max: { x: 242, y: 26, z: -214 } },
+  { min: { x: 142, y: 0, z: -168 }, max: { x: 242, y: 30, z: -24 } },
+  { min: { x: 142, y: 0, z: 24 }, max: { x: 242, y: 28, z: 168 } },
+  { min: { x: 142, y: 0, z: 214 }, max: { x: 242, y: 24, z: 360 } },
+  // Downtown Vice Island skyscraper blocks between X=-620, -430, -240
+  { min: { x: -405, y: 0, z: -360 }, max: { x: -265, y: 55, z: -214 } },
+  { min: { x: -405, y: 0, z: -168 }, max: { x: -265, y: 65, z: -24 } },
+  { min: { x: -405, y: 0, z: 24 }, max: { x: -265, y: 60, z: 168 } },
+  { min: { x: -405, y: 0, z: 214 }, max: { x: -265, y: 50, z: 360 } },
+  { min: { x: -595, y: 0, z: -360 }, max: { x: -455, y: 72, z: -214 } },
+  { min: { x: -595, y: 0, z: -168 }, max: { x: -455, y: 80, z: -24 } },
+  { min: { x: -595, y: 0, z: 24 }, max: { x: -455, y: 75, z: 168 } },
+  { min: { x: -595, y: 0, z: 214 }, max: { x: -455, y: 62, z: 360 } },
 ];
 
 /**
@@ -163,16 +158,15 @@ export const CITY_OCCLUDER_BLOCKS: readonly AABB[] = [
  * where pedestrians seek shelter during storm_rain.
  */
 export const SHELTER_ANCHORS: readonly Vec3[] = [
-  { x: 272, y: 0, z: -240 },
-  { x: 272, y: 0, z: -80 },
-  { x: 272, y: 0, z: 80 }, // Ocean View Safehouse / Vice Strip arcade
-  { x: 272, y: 0, z: 240 },
-  { x: 172, y: 0, z: -80 }, // Club Malibu portico
-  { x: 172, y: 0, z: 80 },
-  { x: 102, y: 0, z: 0 },
-  { x: -170, y: 0, z: -80 },
-  { x: -170, y: 0, z: 80 },
-  { x: -330, y: 0, z: -80 },
-  { x: -330, y: 0, z: 80 },
-  { x: -490, y: 0, z: 0 },
+  { x: 248, y: 2, z: -240 },
+  { x: 248, y: 2, z: -80 },
+  { x: 248, y: 2, z: 80 }, // Ocean View Safehouse / Vice Strip arcade
+  { x: 248, y: 2, z: 240 },
+  { x: 136, y: 2, z: -80 }, // Club Malibu portico
+  { x: 136, y: 2, z: 80 },
+  { x: -226, y: 2, z: -80 },
+  { x: -226, y: 2, z: 80 },
+  { x: -416, y: 2, z: -80 },
+  { x: -416, y: 2, z: 80 },
+  { x: -606, y: 2, z: 0 },
 ];

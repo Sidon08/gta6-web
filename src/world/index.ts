@@ -76,6 +76,7 @@ export {
   ProceduralCharacterFactory,
   ProceduralVehicleFactory,
   ProceduralWeaponFactory,
+  animateCharacterMesh,
   createProceduralCharacterMesh,
   createProceduralVehicleMesh,
   createProceduralWeaponMesh,
