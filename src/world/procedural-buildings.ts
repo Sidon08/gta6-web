@@ -96,56 +96,56 @@ export function createArtDecoHotelMesh(
   const trimMat = palette.getStandardMaterial('art_deco_cream', seed + 1);
   const glassMat = palette.getStandardMaterial('downtown_glass', seed + 2);
 
-  // Main body
+  // Wall body + ziggurat crown merged into 1 draw call
+  const wallGeos: THREE.BufferGeometry[] = [];
   const mainGeo = new THREE.BoxGeometry(width, height, depth);
-  const mainMesh = new THREE.Mesh(mainGeo, wallMat);
-  mainMesh.position.y = height * 0.5;
-  mainMesh.castShadow = true;
-  mainMesh.receiveShadow = true;
-  group.add(mainMesh);
+  mainGeo.translate(0, height * 0.5, 0);
+  wallGeos.push(mainGeo);
 
-  // Stepped Art Deco ziggurat crown
   const crownH = 3.2;
-  const crownMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(width * 0.72, crownH, depth * 0.78),
-    wallMat
-  );
-  crownMesh.position.y = height + crownH * 0.5;
-  crownMesh.castShadow = true;
-  group.add(crownMesh);
+  const crownGeo = new THREE.BoxGeometry(width * 0.72, crownH, depth * 0.78);
+  crownGeo.translate(0, height + crownH * 0.5, 0);
+  wallGeos.push(crownGeo);
 
-  // Vertical Art Deco spire fin on facade
+  const wallMesh = new THREE.Mesh(mergeSimpleBufferGeometries(wallGeos), wallMat);
+  for (const g of wallGeos) g.dispose();
+  wallMesh.castShadow = true;
+  wallMesh.receiveShadow = true;
+  group.add(wallMesh);
+
+  // Trim spire, horizontal floor ledges, and entrance canopy merged into 1 draw call
+  const trimGeos: THREE.BufferGeometry[] = [];
   const spireH = height + crownH + 3.4;
-  const spireMesh = new THREE.Mesh(new THREE.BoxGeometry(1.4, spireH, 1.8), trimMat);
-  spireMesh.position.set(width * 0.5 + 0.3, spireH * 0.5, 0);
-  group.add(spireMesh);
+  const spireGeo = new THREE.BoxGeometry(1.4, spireH, 1.8);
+  spireGeo.translate(width * 0.5 + 0.3, spireH * 0.5, 0);
+  trimGeos.push(spireGeo);
 
-  // Horizontal eyebrow canopies & window bands
+  const glassGeos: THREE.BufferGeometry[] = [];
   const floors = Math.max(2, Math.floor(height / 4));
   for (let f = 1; f <= floors; f++) {
     const fy = f * (height / (floors + 0.3));
-    const ledge = new THREE.Mesh(
-      new THREE.BoxGeometry(width + 0.9, 0.32, depth + 0.9),
-      trimMat
-    );
-    ledge.position.y = fy;
-    group.add(ledge);
+    const ledgeGeo = new THREE.BoxGeometry(width + 0.9, 0.32, depth + 0.9);
+    ledgeGeo.translate(0, fy, 0);
+    trimGeos.push(ledgeGeo);
 
-    // Front glass ribbon window
-    const winRibbon = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 1.5, depth * 0.74),
-      glassMat
-    );
-    winRibbon.position.set(width * 0.5 + 0.04, fy - 1.35, 0);
-    group.add(winRibbon);
+    const winGeo = new THREE.BoxGeometry(0.18, 1.5, depth * 0.74);
+    winGeo.translate(width * 0.5 + 0.04, fy - 1.35, 0);
+    glassGeos.push(winGeo);
   }
 
-  // Entrance portico canopy facing +X (toward Ocean Drive)
-  const canopy = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.42, 7.6), trimMat);
-  canopy.position.set(width * 0.5 + 1.6, 3.6, 0);
-  group.add(canopy);
+  const canopyGeo = new THREE.BoxGeometry(3.4, 0.42, 7.6);
+  canopyGeo.translate(width * 0.5 + 1.6, 3.6, 0);
+  trimGeos.push(canopyGeo);
 
-  // Neon tube border along roof & spire
+  const trimMesh = new THREE.Mesh(mergeSimpleBufferGeometries(trimGeos), trimMat);
+  for (const g of trimGeos) g.dispose();
+  group.add(trimMesh);
+
+  const glassMesh = new THREE.Mesh(mergeSimpleBufferGeometries(glassGeos), glassMat);
+  for (const g of glassGeos) g.dispose();
+  group.add(glassMesh);
+
+  // Neon tube border along roof & spire merged into 1 draw call
   const neonMat = new THREE.MeshStandardMaterial({
     color: neonHex,
     emissive: neonHex,
@@ -153,13 +153,18 @@ export function createArtDecoHotelMesh(
     roughness: 0.2,
     metalness: 0.1,
   });
-  const neonTube = new THREE.Mesh(new THREE.BoxGeometry(0.24, spireH * 0.88, 0.24), neonMat);
-  neonTube.position.set(width * 0.5 + 1.18, spireH * 0.52, 0);
-  group.add(neonTube);
+  const neonGeos: THREE.BufferGeometry[] = [];
+  const neonTubeGeo = new THREE.BoxGeometry(0.24, spireH * 0.88, 0.24);
+  neonTubeGeo.translate(width * 0.5 + 1.18, spireH * 0.52, 0);
+  neonGeos.push(neonTubeGeo);
 
-  const roofNeon = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, depth * 0.96), neonMat);
-  roofNeon.position.set(width * 0.5 + 0.45, height + 0.15, 0);
-  group.add(roofNeon);
+  const roofNeonGeo = new THREE.BoxGeometry(0.22, 0.22, depth * 0.96);
+  roofNeonGeo.translate(width * 0.5 + 0.45, height + 0.15, 0);
+  neonGeos.push(roofNeonGeo);
+
+  const neonMesh = new THREE.Mesh(mergeSimpleBufferGeometries(neonGeos), neonMat);
+  for (const g of neonGeos) g.dispose();
+  group.add(neonMesh);
 
   // Front neon signboard
   const title = options.label ?? HOTEL_NAMES[seed % HOTEL_NAMES.length] ?? 'OCEAN VIEW';
@@ -495,38 +500,44 @@ export function createDowntownSkyscraperMesh(
   const glassMat = palette.getStandardMaterial('downtown_glass', seed);
   const concreteMat = palette.getStandardMaterial('bridge_concrete', seed + 1);
 
-  // Podium
+  // Podium + spire merged into 1 concrete mesh
   const podiumH = 8;
-  const podium = new THREE.Mesh(new THREE.BoxGeometry(w + 4, podiumH, d + 4), concreteMat);
-  podium.position.y = podiumH * 0.5;
-  podium.castShadow = true;
-  podium.receiveShadow = true;
-  group.add(podium);
+  const podiumGeo = new THREE.BoxGeometry(w + 4, podiumH, d + 4);
+  podiumGeo.translate(0, podiumH * 0.5, 0);
+  const spireGeo = new THREE.CylinderGeometry(0.18, 0.35, 9, 6);
+  spireGeo.translate(0, podiumH + h + 4.5, 0);
+  const concreteMesh = new THREE.Mesh(
+    mergeSimpleBufferGeometries([podiumGeo, spireGeo]),
+    concreteMat
+  );
+  podiumGeo.dispose();
+  spireGeo.dispose();
+  concreteMesh.castShadow = true;
+  concreteMesh.receiveShadow = true;
+  group.add(concreteMesh);
 
-  // Lower tower
+  // Lower + upper glass setback tiers merged into 1 glass mesh
   const midH = h * 0.65;
-  const lower = new THREE.Mesh(new THREE.BoxGeometry(w, midH, d), glassMat);
-  lower.position.y = podiumH + midH * 0.5;
-  lower.castShadow = true;
-  group.add(lower);
-
-  // Upper setback tier
+  const lowerGeo = new THREE.BoxGeometry(w, midH, d);
+  lowerGeo.translate(0, podiumH + midH * 0.5, 0);
   const topH = h * 0.35;
-  const upper = new THREE.Mesh(new THREE.BoxGeometry(w * 0.72, topH, d * 0.72), glassMat);
-  upper.position.y = podiumH + midH + topH * 0.5;
-  upper.castShadow = true;
-  group.add(upper);
+  const upperGeo = new THREE.BoxGeometry(w * 0.72, topH, d * 0.72);
+  upperGeo.translate(0, podiumH + midH + topH * 0.5, 0);
+  const glassMesh = new THREE.Mesh(
+    mergeSimpleBufferGeometries([lowerGeo, upperGeo]),
+    glassMat
+  );
+  lowerGeo.dispose();
+  upperGeo.dispose();
+  glassMesh.castShadow = true;
+  group.add(glassMesh);
 
-  // Rooftop beacon spire
+  // Rooftop beacon
   const beaconMat = new THREE.MeshStandardMaterial({
     color: 0xff2244,
     emissive: 0xff2244,
     emissiveIntensity: 2.5,
   });
-  const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.35, 9, 6), concreteMat);
-  spire.position.y = podiumH + h + 4.5;
-  group.add(spire);
-
   const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 8), beaconMat);
   beacon.position.y = podiumH + h + 9.2;
   group.add(beacon);
