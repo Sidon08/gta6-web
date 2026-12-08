@@ -12,6 +12,15 @@ import { PERFORMANCE_BUDGET } from '../core/contracts/types.js';
 import type { HudStateSnapshot, UIScreenState } from '../core/contracts/ui.js';
 import { PauseMapRenderer } from './pause-map.js';
 
+export interface UIShopCallbacks {
+  onBuyWeaponOrAmmo(
+    weaponId: WeaponId,
+    cost: number
+  ): { readonly ok: boolean; readonly message: string };
+  onPayAndSpray(cost: number, paintHex?: number): boolean;
+  onClose(): void;
+}
+
 export interface ModalCallbacks {
   onSwitchProtagonist(target: ProtagonistId): void;
   onSetWaypoint(worldPos: Vec2 | null): void;
@@ -120,6 +129,16 @@ export class UIModalsController {
   private readonly weatherBtns = new Map<WeatherType, HTMLButtonElement>();
   private activeTimePreset = 18.25;
   private activeWeatherPreset: WeatherType = 'clear';
+
+  // Ammu-Vice & Pay'n'Spray Shop Modal
+  private readonly shopModal: HTMLElement;
+  private readonly shopCashEl: HTMLElement;
+  private readonly shopStatusEl: HTMLElement;
+  private readonly shopWeaponListEl: HTMLElement;
+  private readonly shopSprayListEl: HTMLElement;
+  private activeShopCallbacks: UIShopCallbacks | null = null;
+  private shopCash = 0;
+  private shopInventory: InventoryState | null = null;
 
   // Telemetry Overlay
   private readonly telemetryEl: HTMLElement;
@@ -390,7 +409,72 @@ export class UIModalsController {
     this.settingsModal.appendChild(weatherRow);
     overlayEl.appendChild(this.settingsModal);
 
-    // 4. Telemetry Overlay (F3)
+    // 4. Ammu-Vice & Pay'n'Spray Shop Modal
+    this.shopModal = document.createElement('div');
+    this.shopModal.className = 'vice-panel vice-modal';
+    this.shopModal.style.display = 'none';
+
+    const shHeader = document.createElement('div');
+    shHeader.className = 'vice-modal-header';
+    const shTitle = document.createElement('div');
+    shTitle.className = 'vice-modal-title';
+    shTitle.textContent = "Ammu-Vice & Pay'n'Spray";
+    shHeader.appendChild(shTitle);
+    shHeader.appendChild(
+      makeButton('Close', true, () => {
+        this.activeShopCallbacks?.onClose();
+      })
+    );
+
+    const shBar = document.createElement('div');
+    shBar.className = 'vice-shop-bar';
+    this.shopCashEl = document.createElement('span');
+    this.shopCashEl.className = 'vice-shop-cash';
+    this.shopCashEl.textContent = 'Cash: $0';
+    this.shopStatusEl = document.createElement('span');
+    this.shopStatusEl.className = 'vice-shop-status';
+    this.shopStatusEl.textContent = 'Select a weapon upgrade or vehicle respray';
+    shBar.appendChild(this.shopCashEl);
+    shBar.appendChild(this.shopStatusEl);
+
+    const shCols = document.createElement('div');
+    shCols.className = 'vice-columns';
+
+    const weapCard = document.createElement('div');
+    weapCard.className = 'vice-list-card';
+    const weapHdr = document.createElement('div');
+    weapHdr.style.fontWeight = '800';
+    weapHdr.style.color = '#00f0ff';
+    weapHdr.textContent = 'Ammu-Vice Arsenal';
+    this.shopWeaponListEl = document.createElement('div');
+    this.shopWeaponListEl.className = 'vice-list-card';
+    this.shopWeaponListEl.style.padding = '0';
+    this.shopWeaponListEl.style.border = 'none';
+    weapCard.appendChild(weapHdr);
+    weapCard.appendChild(this.shopWeaponListEl);
+
+    const sprayCard = document.createElement('div');
+    sprayCard.className = 'vice-list-card';
+    const sprayHdr = document.createElement('div');
+    sprayHdr.style.fontWeight = '800';
+    sprayHdr.style.color = '#ff6ec7';
+    sprayHdr.textContent = "Pay'n'Spray Garage";
+    this.shopSprayListEl = document.createElement('div');
+    this.shopSprayListEl.className = 'vice-list-card';
+    this.shopSprayListEl.style.padding = '0';
+    this.shopSprayListEl.style.border = 'none';
+    sprayCard.appendChild(sprayHdr);
+    sprayCard.appendChild(this.shopSprayListEl);
+
+    shCols.appendChild(weapCard);
+    shCols.appendChild(sprayCard);
+
+    this.shopModal.appendChild(shHeader);
+    this.shopModal.appendChild(shBar);
+    this.shopModal.appendChild(shCols);
+    overlayEl.appendChild(this.shopModal);
+
+    // 5. Telemetry Overlay (F3)
     this.telemetryEl = document.createElement('div');
     this.telemetryEl.className = 'vice-panel vice-telemetry hidden';
     this.telLineFps = document.createElement('div');
@@ -411,10 +495,100 @@ export class UIModalsController {
     }
   }
 
-  public showModal(screen: 'pause_map' | 'trunk_stash' | 'settings' | 'none'): void {
+  public showModal(screen: 'pause_map' | 'trunk_stash' | 'settings' | 'shop' | 'none'): void {
     this.pauseMapModal.style.display = screen === 'pause_map' ? 'flex' : 'none';
     this.trunkModal.style.display = screen === 'trunk_stash' ? 'flex' : 'none';
     this.settingsModal.style.display = screen === 'settings' ? 'flex' : 'none';
+    this.shopModal.style.display = screen === 'shop' ? 'flex' : 'none';
+  }
+
+  public openShop(
+    cash: number,
+    inventory: InventoryState,
+    callbacks: UIShopCallbacks
+  ): void {
+    this.shopCash = cash;
+    this.shopInventory = inventory;
+    this.activeShopCallbacks = callbacks;
+    this.shopStatusEl.textContent = 'Select a weapon upgrade or vehicle respray';
+    this.renderShopContents();
+    this.showModal('shop');
+  }
+
+  public closeShop(): void {
+    this.activeShopCallbacks = null;
+    this.shopModal.style.display = 'none';
+  }
+
+  private renderShopContents(): void {
+    this.shopCashEl.textContent = `Cash: $${Math.max(0, Math.floor(this.shopCash)).toLocaleString('en-US')}`;
+    this.shopWeaponListEl.replaceChildren();
+    this.shopSprayListEl.replaceChildren();
+
+    const equipped = this.shopInventory?.equippedWeapon ?? 'pistol_vice9';
+    const refillWeapon: WeaponId =
+      equipped !== 'unarmed' && equipped !== 'bat_neon' ? equipped : 'pistol_vice9';
+
+    const weaponOffers: readonly {
+      readonly label: string;
+      readonly weaponId: WeaponId;
+      readonly cost: number;
+    }[] = [
+      { label: 'MP5 Tactical ($1,200)', weaponId: 'smg_mp5', cost: 1200 },
+      { label: 'Carbine M4 ($2,200)', weaponId: 'rifle_carbine', cost: 2200 },
+      { label: 'Vice Longshot ($3,000)', weaponId: 'sniper_bolt', cost: 3000 },
+      { label: 'Ammo Refill ($200)', weaponId: refillWeapon, cost: 200 },
+    ];
+
+    for (const offer of weaponOffers) {
+      const row = document.createElement('div');
+      row.className = 'vice-list-item';
+      const lbl = document.createElement('span');
+      lbl.textContent = offer.label;
+      row.appendChild(lbl);
+      row.appendChild(
+        makeButton('Buy', true, () => {
+          if (!this.activeShopCallbacks) return;
+          const res = this.activeShopCallbacks.onBuyWeaponOrAmmo(offer.weaponId, offer.cost);
+          this.shopStatusEl.textContent = res.message;
+          if (res.ok) {
+            this.shopCash = Math.max(0, this.shopCash - offer.cost);
+            this.shopCashEl.textContent = `Cash: $${Math.floor(this.shopCash).toLocaleString('en-US')}`;
+          }
+        })
+      );
+      this.shopWeaponListEl.appendChild(row);
+    }
+
+    const sprayOffers: readonly { readonly label: string; readonly paintHex?: number }[] = [
+      { label: "Pay'n'Spray Repair & Respray ($250)" },
+      { label: 'Flamingo Pink Respray ($250)', paintHex: 0xff2e93 },
+      { label: 'Ocean Cyan Respray ($250)', paintHex: 0x00f0ff },
+      { label: 'Sunset Gold Respray ($250)', paintHex: 0xffb84d },
+      { label: 'Midnight Violet Respray ($250)', paintHex: 0xb366ff },
+    ];
+
+    for (const spray of sprayOffers) {
+      const row = document.createElement('div');
+      row.className = 'vice-list-item';
+      const lbl = document.createElement('span');
+      lbl.textContent = spray.label;
+      row.appendChild(lbl);
+      row.appendChild(
+        makeButton('Apply', false, () => {
+          if (!this.activeShopCallbacks) return;
+          const ok = this.activeShopCallbacks.onPayAndSpray(250, spray.paintHex);
+          if (ok) {
+            this.shopCash = Math.max(0, this.shopCash - 250);
+            this.shopCashEl.textContent = `Cash: $${Math.floor(this.shopCash).toLocaleString('en-US')}`;
+            this.shopStatusEl.textContent = 'Vehicle repaired, resprayed & Wanted cleared!';
+          } else {
+            this.shopStatusEl.textContent = 'Need $250 and an active vehicle!';
+          }
+        })
+      );
+      this.shopSprayListEl.appendChild(row);
+    }
   }
 
   public renderPauseMap(snapshot: HudStateSnapshot | null, waypoint: Vec2 | null): void {

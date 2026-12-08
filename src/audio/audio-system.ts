@@ -207,6 +207,22 @@ export class AudioSystem implements IAudioSystem {
     this.spatialFx.playUiClick(kind);
   }
 
+  public playCarHorn(): void {
+    this.spatialFx.playCarHorn();
+  }
+
+  public playNitroWhoosh(): void {
+    this.spatialFx.playNitroWhoosh();
+  }
+
+  public playCashChime(): void {
+    this.spatialFx.playCashChime();
+  }
+
+  public playFanfare(kind: 'mission' | 'stunt'): void {
+    this.spatialFx.playFanfare(kind);
+  }
+
   public fixedUpdate(_fixedDt: number): void {
     if (!this.ctx || !this.unlocked) return;
     this.radio.tick();

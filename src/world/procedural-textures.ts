@@ -285,6 +285,8 @@ export function generateProceduralPBRTextures(
   const albedoData = new Uint8Array(size * size * 4);
   const roughData = new Uint8Array(size * size * 4);
   const metalData = new Uint8Array(size * size * 4);
+  const needsWindowEmissive = kind === 'downtown_glass' || kind.startsWith('art_deco_');
+  const emissiveData = needsWindowEmissive ? new Uint8Array(size * size * 4) : null;
   const heightField = new Float32Array(size * size);
 
   for (let y = 0; y < size; y++) {
@@ -299,6 +301,9 @@ export function generateProceduralPBRTextures(
       let b = palette.baseRgb[2];
       let rough = palette.baseRoughness;
       let metal = palette.baseMetalness;
+      let er = 0;
+      let eg = 0;
+      let eb = 0;
 
       if (kind === 'wet_asphalt') {
         const puddle = Math.sin(x * 0.09 + seed) * Math.cos(y * 0.08) > 0.38;
@@ -332,13 +337,32 @@ export function generateProceduralPBRTextures(
           metal = 0.7;
           h = 0.7;
         } else {
-          const panelTone = ((Math.floor(x / 16) * 13 + Math.floor(y / 32) * 7) % 5) * 8;
+          const paneX = Math.floor(x / 16);
+          const paneY = Math.floor(y / 32);
+          const paneHash = ((paneX * 37 + paneY * 73 + seed * 13) >>> 0) % 100;
+          const panelTone = (paneHash % 5) * 8;
           r = clampByte(palette.baseRgb[0] + panelTone);
           g = clampByte(palette.baseRgb[1] + panelTone * 1.4);
           b = clampByte(palette.baseRgb[2] + panelTone * 1.8);
           rough = 0.08;
           metal = 0.92;
           h = 0.4;
+          // Lit office panes: warm gold/amber + Vice cyan/magenta accents
+          if (paneHash < 44) {
+            if (paneHash < 8) {
+              er = 48;
+              eg = 232;
+              eb = 255;
+            } else if (paneHash < 14) {
+              er = 255;
+              eg = 92;
+              eb = 186;
+            } else {
+              er = 255;
+              eg = 204;
+              eb = 112;
+            }
+          }
         }
       } else if (kind === 'palm_bark') {
         const ring = (y % 12) / 12;
@@ -362,6 +386,19 @@ export function generateProceduralPBRTextures(
         g = clampByte(g * (1 - t) + palette.accentRgb[1] * t + jitter);
         b = clampByte(b * (1 - t) + palette.accentRgb[2] * t + jitter);
         h = band ? 0.72 : 0.5 + (n - 0.5) * 0.14;
+
+        if (kind.startsWith('art_deco_')) {
+          const inWinX = x % 32 >= 8 && x % 32 <= 22;
+          const inWinY = y % 32 >= 8 && y % 32 <= 22;
+          if (inWinX && inWinY) {
+            const winHash = ((Math.floor(x / 32) * 29 + Math.floor(y / 32) * 53 + seed) >>> 0) % 10;
+            if (winHash < 6) {
+              er = winHash === 0 ? 72 : 255;
+              eg = winHash === 0 ? 236 : 210;
+              eb = winHash === 0 ? 248 : 138;
+            }
+          }
+        }
       }
 
       heightField[idx] = h;
@@ -369,6 +406,13 @@ export function generateProceduralPBRTextures(
       albedoData[pIdx + 1] = g;
       albedoData[pIdx + 2] = b;
       albedoData[pIdx + 3] = 255;
+
+      if (emissiveData) {
+        emissiveData[pIdx] = er;
+        emissiveData[pIdx + 1] = eg;
+        emissiveData[pIdx + 2] = eb;
+        emissiveData[pIdx + 3] = 255;
+      }
 
       const rByte = clampByte(rough * 255);
       roughData[pIdx] = rByte;
@@ -411,6 +455,9 @@ export function generateProceduralPBRTextures(
   const normalMap = makeDataTexture(normalData, size, THREE.NoColorSpace, palette.repeat);
   const roughnessMap = makeDataTexture(roughData, size, THREE.NoColorSpace, palette.repeat);
   const metalnessMap = makeDataTexture(metalData, size, THREE.NoColorSpace, palette.repeat);
+  const emissiveMap = emissiveData
+    ? makeDataTexture(emissiveData, size, THREE.SRGBColorSpace, palette.repeat)
+    : undefined;
 
   return {
     kind,
@@ -419,6 +466,7 @@ export function generateProceduralPBRTextures(
     normalMap,
     roughnessMap,
     metalnessMap,
+    ...(emissiveMap ? { emissiveMap } : {}),
   };
 }
 
@@ -527,7 +575,21 @@ export class ProceduralMaterialPalette {
         metalnessMap: tex.metalnessMap,
         roughness: isGlass ? 0.14 : isArtDeco ? 0.62 : 0.85,
         metalness: isGlass ? 0.85 : isArtDeco ? 0.08 : 0.15,
-        ...(isArtDeco ? { emissive: pastelTint, emissiveIntensity: 0.14 } : {}),
+        ...(isGlass && tex.emissiveMap
+          ? {
+              emissiveMap: tex.emissiveMap,
+              emissive: new THREE.Color(0xffffff),
+              emissiveIntensity: 1.35,
+            }
+          : isArtDeco && tex.emissiveMap
+            ? {
+                emissiveMap: tex.emissiveMap,
+                emissive: pastelTint.clone().lerp(new THREE.Color(0xffe6b8), 0.72),
+                emissiveIntensity: 0.75,
+              }
+            : isArtDeco
+              ? { emissive: pastelTint, emissiveIntensity: 0.14 }
+              : {}),
       });
       this.materials.set(key, mat);
     }

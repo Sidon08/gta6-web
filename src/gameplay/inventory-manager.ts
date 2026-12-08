@@ -89,15 +89,11 @@ function createDefaultInventory(id: ProtagonistId): ProtagonistInventoryData {
       slots: [
         createSlot('unarmed', 0, 0),
         createSlot('pistol_vice9', 15, 90),
-        createSlot('smg_mp5', 30, 120),
         createSlot('rifle_carbine', 30, 120),
         createSlot('bat_neon', 0, 0),
         createSlot('grenade_frag', 1, 4),
       ],
-      trunkStash: [
-        createSlot('shotgun_pump', 8, 32),
-        createSlot('sniper_bolt', 5, 20),
-      ],
+      trunkStash: [createSlot('shotgun_pump', 8, 32)],
     };
   }
 
@@ -110,11 +106,7 @@ function createDefaultInventory(id: ProtagonistId): ProtagonistInventoryData {
       createSlot('bat_neon', 0, 0),
       createSlot('grenade_frag', 1, 4),
     ],
-    trunkStash: [
-      createSlot('smg_mp5', 30, 150),
-      createSlot('rifle_carbine', 30, 150),
-      createSlot('sniper_bolt', 5, 25),
-    ],
+    trunkStash: [createSlot('smg_mp5', 30, 150)],
   };
 }
 
@@ -273,6 +265,73 @@ export class InventoryManager {
     }
 
     return true;
+  }
+
+  public purchaseWeaponOrAmmo(
+    weaponId: WeaponId,
+    cost: number
+  ): { readonly ok: boolean; readonly message: string } {
+    if (weaponId === 'unarmed') {
+      return { ok: false, message: 'Cannot purchase unarmed slot' };
+    }
+    if (cost < 0) {
+      return { ok: false, message: 'Invalid price' };
+    }
+
+    const activeId = this.protagonists.activeProtagonistId;
+    const profile = this.protagonists.getActiveProfile();
+    if (profile.cash < cost) {
+      return { ok: false, message: `Insufficient funds ($${cost} needed)` };
+    }
+
+    const spec = getWeaponSpec(weaponId);
+    const inv = this.getMutableInventory(activeId);
+    const existingSlot = inv.slots.find((s) => s.weaponId === weaponId);
+
+    if (existingSlot !== undefined) {
+      if (spec.magazineSize <= 0) {
+        return { ok: false, message: `${spec.name} already owned` };
+      }
+      if (!this.protagonists.spendCash(cost, activeId)) {
+        return { ok: false, message: `Insufficient funds ($${cost} needed)` };
+      }
+      const addedAmmo =
+        spec.category === 'throwable' ? 4 : Math.max(spec.magazineSize * 3, 15);
+      if (existingSlot.ammoInMag === 0) {
+        existingSlot.ammoInMag = spec.magazineSize;
+        existingSlot.reserveAmmo += Math.max(0, addedAmmo - spec.magazineSize);
+      } else {
+        existingSlot.reserveAmmo += addedAmmo;
+      }
+      return { ok: true, message: `${spec.name} ammo refilled (+${addedAmmo})` };
+    }
+
+    const trunkIdx = inv.trunkStash.findIndex((s) => s.weaponId === weaponId);
+    if (!this.protagonists.spendCash(cost, activeId)) {
+      return { ok: false, message: `Insufficient funds ($${cost} needed)` };
+    }
+
+    if (trunkIdx !== -1) {
+      const [fromTrunk] = inv.trunkStash.splice(trunkIdx, 1);
+      if (fromTrunk !== undefined) {
+        const bonusAmmo = spec.magazineSize > 0 ? Math.max(spec.magazineSize * 2, 10) : 0;
+        fromTrunk.reserveAmmo += bonusAmmo;
+        inv.slots.push(fromTrunk);
+        inv.equippedWeapon = weaponId;
+        return { ok: true, message: `Equipped ${spec.name} (+${bonusAmmo} ammo)` };
+      }
+    }
+
+    const startingMag = spec.magazineSize;
+    const startingReserve =
+      spec.category === 'throwable'
+        ? 4
+        : spec.magazineSize > 0
+          ? spec.magazineSize * 4
+          : 0;
+    inv.slots.push(createSlot(weaponId, startingMag, startingReserve));
+    inv.equippedWeapon = weaponId;
+    return { ok: true, message: `Unlocked ${spec.name}` };
   }
 
   public startReload(protagonistId: ProtagonistId = this.protagonists.activeProtagonistId): boolean {

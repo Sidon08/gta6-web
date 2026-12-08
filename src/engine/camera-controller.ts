@@ -60,6 +60,8 @@ export class CameraController {
   private state: CameraState;
   private activeTransition: ActiveTransition | null = null;
   private shakeTime = 0;
+  private nitroBoostActive = false;
+  private currentNitroFovOffset = 0;
 
   private readonly currentPos = new THREE.Vector3(0, 6, 12);
   private readonly desiredPos = new THREE.Vector3(0, 6, 12);
@@ -120,15 +122,19 @@ export class CameraController {
     this.desiredTarget.set(nextTarget.x, nextTarget.y, nextTarget.z);
 
     if (
-      this.camera.fov !== nextFov ||
+      Math.abs(this.camera.fov - (nextFov + this.currentNitroFovOffset)) > 0.01 ||
       this.camera.near !== nextNear ||
       this.camera.far !== nextFar
     ) {
-      this.camera.fov = nextFov;
+      this.camera.fov = nextFov + this.currentNitroFovOffset;
       this.camera.near = nextNear;
       this.camera.far = nextFar;
       this.camera.updateProjectionMatrix();
     }
+  }
+
+  public setNitroFovBoost(active: boolean): void {
+    this.nitroBoostActive = active;
   }
 
   public getCameraState(): CameraState {
@@ -191,6 +197,16 @@ export class CameraController {
       this.state = { ...this.state, shakeAmplitude: decayed };
     } else {
       this.shakeOffset.set(0, 0, 0);
+    }
+
+    // Smooth Nitro speed FOV kick (+10 deg)
+    const targetFovOffset = this.nitroBoostActive ? 10 : 0;
+    const fovLerp = 1 - Math.exp(-8 * dt);
+    this.currentNitroFovOffset = lerp(this.currentNitroFovOffset, targetFovOffset, fovLerp);
+    const effectiveFov = this.state.fovDeg + this.currentNitroFovOffset;
+    if (Math.abs(this.camera.fov - effectiveFov) > 0.01) {
+      this.camera.fov = effectiveFov;
+      this.camera.updateProjectionMatrix();
     }
 
     this.applyCameraPose();

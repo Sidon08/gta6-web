@@ -340,21 +340,22 @@ const OCEAN_FRAGMENT_SHADER = /* glsl */ `
     float skyGrad = clamp(reflDir.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 skyReflect = mix(uHorizonColor, uSkyColor, pow(skyGrad, 0.65));
 
-    // Specular sun/moon glints
+    // Specular sun/moon glints (boosted glitter)
     vec3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 180.0) * max(L.y + 0.15, 0.0);
-    vec3 sunGlint = uSunColor * spec * 1.8;
+    float specSharp = pow(max(dot(N, H), 0.0), 240.0) * max(L.y + 0.2, 0.0);
+    float specBroad = pow(max(dot(N, H), 0.0), 38.0) * max(L.y + 0.15, 0.0);
+    vec3 sunGlint = uSunColor * (specSharp * 2.8 + specBroad * 0.42);
 
-    vec3 color = mix(waterBase, skyReflect, fresnel * 0.85) + sunGlint;
+    vec3 color = mix(waterBase, skyReflect, fresnel * 0.88) + sunGlint;
 
-    // Procedural shoreline & crest foam
-    float foamNoise = noise2(vWorldPos.xz * 0.45 + vec2(uTime * 0.5, -uTime * 0.3));
+    // Procedural shoreline & crest surf foam
+    float foamNoise = noise2(vWorldPos.xz * 0.48 + vec2(uTime * 0.55, -uTime * 0.32));
     float foamPulse = 0.5 + 0.5 * sin(vWorldPos.z * 0.14 - uTime * 1.9 + vWaveHeight * 3.0);
-    float crest = smoothstep(0.32, 0.95, vWaveHeight / max(0.25, uWaveAmpScale));
-    float foamMask = clamp(vShoreBand * (0.55 + 0.45 * foamPulse) + crest * 0.55, 0.0, 1.0);
-    float foamPattern = smoothstep(0.22, 0.78, foamMask * (0.65 + 0.7 * foamNoise));
-    vec3 foamColor = mix(vec3(0.88, 0.95, 0.98), uHorizonColor, 0.18);
-    color = mix(color, foamColor, foamPattern * 0.88);
+    float crest = smoothstep(0.28, 0.90, vWaveHeight / max(0.25, uWaveAmpScale));
+    float foamMask = clamp(vShoreBand * (0.62 + 0.48 * foamPulse) + crest * 0.62, 0.0, 1.0);
+    float foamPattern = smoothstep(0.18, 0.72, foamMask * (0.70 + 0.7 * foamNoise));
+    vec3 foamColor = mix(vec3(0.95, 0.98, 1.0), uHorizonColor, 0.14);
+    color = mix(color, foamColor, foamPattern * 0.92);
 
     // Exponential squared scene fog
     float dist = length(cameraPosition - vWorldPos);
@@ -437,8 +438,8 @@ export async function createOceanMeshController(
       }
 
       const material = new webgpuMod.MeshStandardNodeMaterial({
-        roughness: 0.12,
-        metalness: 0.15,
+        roughness: 0.06,
+        metalness: 0.28,
         transparent: true,
       });
 
@@ -448,15 +449,25 @@ export async function createOceanMeshController(
       const fragWorld = tsl.positionWorld;
       const depthBlend = tsl.smoothstep(
         WORLD_BOUNDS.OCEAN_SHORELINE_X,
-        WORLD_BOUNDS.OCEAN_SHORELINE_X + 160,
+        WORLD_BOUNDS.OCEAN_SHORELINE_X + 145,
         fragWorld.x
       );
-      const baseWaterColor = tsl.mix(uShallowColor, uDeepColor, depthBlend);
+      const turquoise = uShallowColor.mul(tsl.vec3(1.06, 1.12, 1.08));
+      const indigoDeep = uDeepColor.mul(tsl.vec3(0.82, 0.90, 1.14));
+      const baseWaterColor = tsl.mix(turquoise, indigoDeep, depthBlend);
+
       const shoreDist = tsl.abs(fragWorld.x.sub(WORLD_BOUNDS.OCEAN_SHORELINE_X));
-      const shoreBand = tsl.float(1.0).sub(tsl.smoothstep(2.0, 24.0, shoreDist));
-      const crest = tsl.smoothstep(0.32, 0.95, fragWorld.y.div(tsl.max(0.25, uWaveAmpScale)));
-      const foamMix = tsl.clamp(shoreBand.mul(0.75).add(crest.mul(0.5)), 0.0, 1.0);
-      material.colorNode = tsl.mix(baseWaterColor, tsl.vec3(0.9, 0.96, 0.98), foamMix);
+      const surfRipple = tsl.float(0.5).add(
+        tsl.sin(fragWorld.z.mul(0.18).sub(uTime.mul(2.1))).mul(0.5)
+      );
+      const shoreBand = tsl.float(1.0).sub(tsl.smoothstep(1.5, 25.0, shoreDist));
+      const crest = tsl.smoothstep(0.28, 0.90, fragWorld.y.div(tsl.max(0.25, uWaveAmpScale)));
+      const foamMix = tsl.clamp(
+        shoreBand.mul(tsl.float(0.60).add(surfRipple.mul(0.45))).add(crest.mul(0.58)),
+        0.0,
+        1.0
+      );
+      material.colorNode = tsl.mix(baseWaterColor, tsl.vec3(0.96, 0.99, 1.0), foamMix);
 
       const shoreAlpha = tsl.smoothstep(
         WORLD_BOUNDS.OCEAN_SHORELINE_X - 10,

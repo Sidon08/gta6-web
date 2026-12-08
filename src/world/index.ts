@@ -16,6 +16,9 @@ export type { QuadtreeNode } from './quadtree.js';
 
 export { SeamlessInteriorManager } from './interiors.js';
 
+export { STUNT_JUMPS, ViceLandmarksAndCoast } from './landmarks.js';
+export type { StuntJumpSpec } from './landmarks.js';
+
 export {
   HEIGHT_WATER_GRID,
   LAND_ELEVATION_Y,
@@ -79,9 +82,11 @@ export {
   ProceduralWeaponFactory,
   animateCharacterMesh,
   applyVehicleDamageVisuals,
+  attachWeaponToCharacter,
   createProceduralCharacterMesh,
   createProceduralVehicleMesh,
   createProceduralWeaponMesh,
+  setVehiclePaintColor,
 } from './procedural-vehicles.js';
 export type { CharacterArchetype } from './procedural-vehicles.js';
 

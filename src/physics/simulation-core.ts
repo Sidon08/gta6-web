@@ -252,6 +252,17 @@ export class PhysicsSimulationCore {
     this.vehicles.get(handle)?.setInput(input);
   }
 
+  setVehicleBoost(handle: VehicleHandle, active: boolean): void {
+    this.vehicles.get(handle)?.setBoost(active);
+  }
+
+  repairVehicle(handle: VehicleHandle): VehicleRuntimeTelemetry | null {
+    const vehicle = this.vehicles.get(handle);
+    if (!vehicle) return null;
+    vehicle.repair();
+    return vehicle.getTelemetry();
+  }
+
   getVehicleTelemetry(handle: VehicleHandle): VehicleRuntimeTelemetry | null {
     return this.vehicles.get(handle)?.getTelemetry() ?? null;
   }

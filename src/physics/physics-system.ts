@@ -290,6 +290,11 @@ export class PhysicsSystem implements IPhysicsSystem {
         break;
       }
 
+      case 'vehicle:telemetry': {
+        this.vehicleTelemetryCache.set(msg.telemetry.handle, msg.telemetry);
+        break;
+      }
+
       case 'step:done': {
         this.pendingStepMessages = Math.max(0, this.pendingStepMessages - 1);
         this.ingestStepOutput(msg.output);
@@ -466,6 +471,40 @@ export class PhysicsSystem implements IPhysicsSystem {
       return;
     }
     this.fallbackCore?.setVehicleInput(handle, input);
+  }
+
+  setVehicleBoost(handle: VehicleHandle, active: boolean): void {
+    if (this.worker !== null) {
+      this.postToWorker({ type: 'setVehicleBoost', handle, active });
+      return;
+    }
+    this.fallbackCore?.setVehicleBoost(handle, active);
+  }
+
+  repairVehicle(handle: VehicleHandle): void {
+    if (this.worker !== null) {
+      const cached = this.vehicleTelemetryCache.get(handle);
+      if (cached !== undefined) {
+        this.vehicleTelemetryCache.set(handle, {
+          ...cached,
+          damage: {
+            chassisHealth: 100,
+            engineHealth: 100,
+            detachedParts: [],
+            headlightLeftBroken: false,
+            headlightRightBroken: false,
+          },
+        });
+      }
+      this.postToWorker({ type: 'repairVehicle', handle });
+      return;
+    }
+    if (this.fallbackCore !== null) {
+      const updated = this.fallbackCore.repairVehicle(handle);
+      if (updated !== null) {
+        this.vehicleTelemetryCache.set(handle, updated);
+      }
+    }
   }
 
   getVehicleTelemetry(handle: VehicleHandle): VehicleRuntimeTelemetry | null {

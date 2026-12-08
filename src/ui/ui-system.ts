@@ -1,4 +1,4 @@
-import type { WeaponSpec } from '../core/contracts/gameplay.js';
+import type { InventoryState, WeaponSpec } from '../core/contracts/gameplay.js';
 import type {
   GraphicsQuality,
   GraphicsSettings,
@@ -16,7 +16,7 @@ import type {
   UIScreenState,
 } from '../core/contracts/ui.js';
 import { MinimapRenderer } from './minimap.js';
-import { UIModalsController } from './modals.js';
+import { UIModalsController, type UIShopCallbacks } from './modals.js';
 import { VICE_UI_STYLES } from './styles.js';
 import { RadialWheelController } from './wheels.js';
 
@@ -34,14 +34,17 @@ const CONTROL_BINDINGS: readonly [string, string][] = [
   ['Mouse / Click', 'Camera Look / Lock Pointer'],
   ['Left / Right Click', 'Fire / Aim'],
   ['Space', 'Jump / Handbrake'],
-  ['Shift', 'Sprint'],
-  ['F', 'Enter / Exit Vehicle'],
+  ['Shift', 'Sprint / Nitro Boost'],
+  ['F', 'Steal / Enter / Exit Car'],
+  ['L', 'Headlights / Police Siren'],
+  ['V', 'Cycle Camera Angle'],
+  ['N / G', 'Car Horn'],
   ['Tab', 'Weapon Wheel'],
   ['R', 'Car Radio Wheel'],
-  ['T / G', 'Switch Lucia ↔ Jason'],
+  ['T', 'Switch Lucia ↔ Jason'],
   ['C', 'Take / Exit Cover'],
   ['B', 'Personal Vehicle Trunk'],
-  ['E', 'Interact / Rest & Save'],
+  ['E', 'Ammu-Vice / Pay\'n\'Spray / Save'],
   ['J', 'Start / Cycle Mission'],
   ['M / Esc', 'Pause Map & GPS'],
   ['F5', 'Quick Save to Cloud'],
@@ -84,6 +87,8 @@ export class UISystem implements IUISystem {
   private telemetryVisible = false;
   private controlsHelpVisible = false;
   private bannerExpiresAtMs = 0;
+  private hitmarkerExpiresAtMs = 0;
+  private shopOpen = false;
 
   private rootEl: HTMLElement | null = null;
   private styleEl: HTMLStyleElement | null = null;
@@ -112,6 +117,8 @@ export class UISystem implements IUISystem {
   private gearBadgeEl: HTMLElement | null = null;
   private rpmFillEl: HTMLElement | null = null;
   private driftFlagEl: HTMLElement | null = null;
+  private nitroFillEl: HTMLElement | null = null;
+  private hitmarkerEl: HTMLElement | null = null;
   private promptEl: HTMLElement | null = null;
   private controlsHelpEl: HTMLElement | null = null;
   private bannerEl: HTMLElement | null = null;
@@ -138,6 +145,7 @@ export class UISystem implements IUISystem {
   private prevGear = -99;
   private prevRpmPct = -1;
   private prevDrift: boolean | null = null;
+  private prevNitroPct = -1;
   private prevPrompt: string | null | undefined = undefined;
 
   private radioBannerTimerSec = 0;
@@ -266,6 +274,50 @@ export class UISystem implements IUISystem {
     this.bannerEl.className = `vice-banner accent-${accent}`;
   }
 
+  public setNitroLevel(level01: number): void {
+    const pct = Math.round(Math.min(1, Math.max(0, Number.isFinite(level01) ? level01 : 0)) * 100);
+    if (this.nitroFillEl && pct !== this.prevNitroPct) {
+      this.prevNitroPct = pct;
+      this.nitroFillEl.style.width = `${pct}%`;
+    }
+  }
+
+  public flashHitmarker(): void {
+    this.hitmarkerExpiresAtMs = Date.now() + 140;
+    this.hitmarkerEl?.classList.add('active');
+  }
+
+  public openShopModal(
+    cash: number,
+    inventory: InventoryState,
+    callbacks: UIShopCallbacks
+  ): void {
+    this.shopOpen = true;
+    if (!this.overlayEl || !this.modals) return;
+
+    const wheelEl = this.overlayEl.querySelector('.vice-wheel-container') as HTMLElement | null;
+    if (wheelEl) {
+      wheelEl.style.display = 'none';
+    }
+    this.overlayEl.classList.remove('hidden');
+    this.modals.openShop(cash, inventory, {
+      onBuyWeaponOrAmmo: (w, c) => callbacks.onBuyWeaponOrAmmo(w, c),
+      onPayAndSpray: (c, paintHex) => callbacks.onPayAndSpray(c, paintHex),
+      onClose: () => {
+        this.closeShopModal();
+        callbacks.onClose();
+      },
+    });
+  }
+
+  public closeShopModal(): void {
+    this.shopOpen = false;
+    this.modals?.closeShop();
+    if (this.screen === 'hud') {
+      this.overlayEl?.classList.add('hidden');
+    }
+  }
+
   public fixedUpdate(_fixedDt: number): void {
     // UI rendering runs on frame update
   }
@@ -285,6 +337,11 @@ export class UISystem implements IUISystem {
       this.bannerEl?.classList.add('hidden');
     }
 
+    if (this.hitmarkerExpiresAtMs > 0 && nowMs >= this.hitmarkerExpiresAtMs) {
+      this.hitmarkerExpiresAtMs = 0;
+      this.hitmarkerEl?.classList.remove('active');
+    }
+
     if (this.radioBannerTimerSec > 0) {
       this.radioBannerTimerSec = Math.max(0, this.radioBannerTimerSec - frameDt);
       if (this.radioBannerTimerSec === 0 && this.radioBannerEl) {
@@ -294,7 +351,7 @@ export class UISystem implements IUISystem {
 
     if (!this.rootEl) return;
 
-    if (this.latestSnapshot && this.screen === 'hud') {
+    if (this.latestSnapshot && this.screen === 'hud' && !this.shopOpen) {
       this.minimap?.render(this.latestSnapshot, this.currentWaypoint);
     } else if (this.screen === 'pause_map') {
       this.modals?.renderPauseMap(this.latestSnapshot, this.currentWaypoint);
@@ -321,6 +378,9 @@ export class UISystem implements IUISystem {
     this.bannerEl = null;
     this.bannerTitleEl = null;
     this.bannerSubEl = null;
+    this.nitroFillEl = null;
+    this.hitmarkerEl = null;
+    this.shopOpen = false;
     this.starEls.length = 0;
   }
 
@@ -341,10 +401,14 @@ export class UISystem implements IUISystem {
     const root = document.createElement('div');
     root.id = 'gta6-ui-root';
 
-    // Crosshair
+    // Crosshair & Hitmarker
     const crosshair = document.createElement('div');
     crosshair.className = 'vice-crosshair';
     root.appendChild(crosshair);
+
+    this.hitmarkerEl = document.createElement('div');
+    this.hitmarkerEl.className = 'vice-hitmarker';
+    root.appendChild(this.hitmarkerEl);
 
     // Top-left: Mission + Toasts
     const topLeft = document.createElement('div');
@@ -480,9 +544,23 @@ export class UISystem implements IUISystem {
     spFlags.appendChild(rpmLbl);
     spFlags.appendChild(this.driftFlagEl);
 
+    const nitroRow = document.createElement('div');
+    nitroRow.className = 'vice-nitro-row';
+    const nitroLbl = document.createElement('span');
+    nitroLbl.className = 'vice-nitro-label';
+    nitroLbl.textContent = 'NITRO';
+    const nitroTrack = document.createElement('div');
+    nitroTrack.className = 'vice-nitro-track';
+    this.nitroFillEl = document.createElement('div');
+    this.nitroFillEl.className = 'vice-nitro-fill';
+    nitroTrack.appendChild(this.nitroFillEl);
+    nitroRow.appendChild(nitroLbl);
+    nitroRow.appendChild(nitroTrack);
+
     this.speedoBoxEl.appendChild(spTop);
     this.speedoBoxEl.appendChild(rpmTrack);
     this.speedoBoxEl.appendChild(spFlags);
+    this.speedoBoxEl.appendChild(nitroRow);
     bottomRight.appendChild(this.speedoBoxEl);
     root.appendChild(bottomRight);
 
@@ -597,6 +675,7 @@ export class UISystem implements IUISystem {
   }
 
   private applyScreenState(screen: UIScreenState): void {
+    this.shopOpen = false;
     if (!this.overlayEl || !this.wheels || !this.modals) return;
 
     if (screen === 'hud') {

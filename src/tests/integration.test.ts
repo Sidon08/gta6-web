@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AssetId } from '../core/contracts/index.js';
 import { GameRuntime } from '../main.js';
+import { STUNT_JUMPS } from '../world/index.js';
 
 describe('Project Leonida Full Integration', () => {
   let runtime: GameRuntime | null = null;
@@ -131,9 +132,9 @@ describe('Project Leonida Full Integration', () => {
         ?.ammoInMag ?? 0;
     expect(afterAmmo).toBe(beforeAmmo - 1);
 
-    // Starter Vice Strip mission is auto-active on boot with 2 remaining available missions
+    // Starter Vice Strip mission is auto-active on boot with 4 remaining available missions (5 total)
     const available = runtime.gameplay.getAvailableMissions();
-    expect(available.length).toBe(2);
+    expect(available.length).toBe(4);
     expect(runtime.gameplay.getActiveMission()?.title).toBe('Ocean Drive Heat');
 
     // Switch Protagonist Lucia <-> Jason (step render loop to advance 1.8s aerial camera transition)
@@ -238,5 +239,39 @@ describe('Project Leonida Full Integration', () => {
     expect(Math.abs(active.position.z - startZ)).toBeGreaterThan(3.0);
     expect(active.position.y).toBeGreaterThanOrEqual(2.0);
     expect(active.position.y).toBeLessThan(5.0);
+  });
+
+  it('supports Ammu-Vice shop, Pay\'n\'Spray, carjacking, 5 stunt ramps, and 5 chained missions', async () => {
+    runtime = new GameRuntime({ preferWebGPU: false, preferWorkers: false });
+    await runtime.init();
+
+    // 5 Stunt Jump ramps & unique first-time cash reward
+    expect(STUNT_JUMPS.length).toBe(5);
+    const cashBeforeStunt = runtime.gameplay.getActiveProtagonist().cash;
+    expect(runtime.gameplay.awardStuntJump(STUNT_JUMPS[0]!.id, 500)).toBe(true);
+    expect(runtime.gameplay.awardStuntJump(STUNT_JUMPS[0]!.id, 500)).toBe(false);
+    expect(runtime.gameplay.getActiveProtagonist().cash).toBe(cashBeforeStunt + 500);
+
+    // Ammu-Vice weapon unlock & ammo purchase
+    const buyResult = runtime.gameplay.purchaseWeaponOrAmmo('smg_mp5', 1200);
+    expect(buyResult.ok).toBe(true);
+    expect(
+      runtime.gameplay.getInventory('lucia').slots.some((s) => s.weaponId === 'smg_mp5')
+    ).toBe(true);
+
+    // Pay'n'Spray clears Wanted level & repairs vehicle
+    runtime.ai.setWantedLevelDebug(3);
+    expect(runtime.ai.getWantedState().level).toBe(3);
+    expect(runtime.gameplay.payAndSprayVehicle(250)).toBe(true);
+    expect(runtime.ai.getWantedState().level).toBe(0);
+
+    // Carjack any AI vehicle spawns Rapier3D vehicle, mounts protagonist, and reports vehicle_theft
+    const stolen = await runtime.gameplay.stealAndEnterVehicle(
+      'supercar',
+      { x: 266, y: 2.75, z: 24 },
+      0
+    );
+    expect(stolen).not.toBeNull();
+    expect(runtime.gameplay.protagonists.getActiveVehicleHandle()).toBe(stolen!.handle);
   });
 });

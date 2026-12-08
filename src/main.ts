@@ -18,6 +18,8 @@ import {
   type Vec2,
   type Vec3,
   type VehicleClass,
+  type VehicleHandle,
+  type WeaponId,
   type WeatherType,
 } from './core/contracts/index.js';
 import { ECSWorld, EventBus } from './core/ecs/index.js';
@@ -27,11 +29,14 @@ import { PhysicsSystem } from './physics/index.js';
 import { UISystem } from './ui/index.js';
 import type { HudStateSnapshot, MinimapMarker } from './core/contracts/ui.js';
 import {
+  STUNT_JUMPS,
   WorldSystem,
   animateCharacterMesh,
   applyVehicleDamageVisuals,
+  attachWeaponToCharacter,
   createProceduralCharacterMesh,
   createProceduralVehicleMesh,
+  setVehiclePaintColor,
 } from './world/index.js';
 
 export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsSettings> = {
@@ -166,6 +171,19 @@ interface PoliceHelicopterPoolEntry {
   soundHandle: SoundHandle | null;
 }
 
+interface StolenVehicleEntry {
+  readonly entityId: EntityId;
+  readonly handle: VehicleHandle;
+  readonly vehicleClass: VehicleClass;
+  readonly pivot: THREE.Group;
+  readonly innerMesh: THREE.Group;
+  readonly wheels: readonly THREE.Object3D[];
+}
+
+type CameraDistancePreset = 'close' | 'far' | 'hood';
+
+const CAMERA_PRESET_ORDER: readonly CameraDistancePreset[] = ['close', 'far', 'hood'];
+
 function createDummyCanvas(): HTMLCanvasElement {
   return {
     width: 1280,
@@ -239,6 +257,7 @@ export class GameRuntime {
   private jasonCarMesh: THREE.Group | null = null;
   private luciaCarWheels: THREE.Object3D[] = [];
   private jasonCarWheels: THREE.Object3D[] = [];
+  private readonly stolenVehicles = new Map<VehicleHandle, StolenVehicleEntry>();
 
   private initialized = false;
   private disposed = false;
@@ -255,6 +274,15 @@ export class GameRuntime {
   private radioIndex = 0;
   private wastedPending = false;
   private wastedTimerSec = 0;
+
+  private nitroFuel = 1.0;
+  private nitroWasActive = false;
+  private headlightsManualOn = true;
+  private cameraPresetIndex = 0;
+  private lastLuciaWeapon: WeaponId | null = null;
+  private lastJasonWeapon: WeaponId | null = null;
+  private activeStuntJumpIdx: number | null = null;
+  private stuntPeakAirMeters = 0;
 
   private readonly resolveTrafficLightPhaseAt = (
     x: number,
@@ -481,6 +509,81 @@ export class GameRuntime {
       }
     }
 
+    // Nitro fuel drain/recharge & physics boost
+    const drivingActive = activeVeh !== null;
+    const nitroActive = drivingActive && this.input.sprint && this.input.forward && this.nitroFuel > 0.02;
+    if (nitroActive) {
+      this.nitroFuel = Math.max(0, this.nitroFuel - 0.28 * fixedDt);
+      this.physics.setVehicleBoost(activeVeh, true);
+      if (!this.nitroWasActive) {
+        this.audio.playNitroWhoosh();
+      }
+    } else {
+      if (activeVeh !== null) {
+        this.physics.setVehicleBoost(activeVeh, false);
+      }
+      this.nitroFuel = Math.min(1, this.nitroFuel + 0.14 * fixedDt);
+    }
+    this.nitroWasActive = nitroActive;
+
+    // 5 Stunt Jump Ramps detection while driving
+    if (activeVeh !== null) {
+      const vehTel = this.physics.getVehicleTelemetry(activeVeh);
+      const speedKmh = vehTel?.speedKmh ?? 0;
+      const groundY = this.worldSystem.getGroundHeightAt(active.position.x, active.position.z);
+
+      if (this.activeStuntJumpIdx === null) {
+        if (speedKmh > 25) {
+          for (let i = 0; i < STUNT_JUMPS.length; i++) {
+            const jump = STUNT_JUMPS[i];
+            if (!jump) continue;
+            const dist = Math.hypot(active.position.x - jump.position.x, active.position.z - jump.position.z);
+            const heightAboveBase = active.position.y - jump.position.y;
+            if (dist < 18 && heightAboveBase > 1.6) {
+              this.activeStuntJumpIdx = i;
+              this.stuntPeakAirMeters = heightAboveBase;
+              break;
+            }
+          }
+        }
+      } else {
+        const jump = STUNT_JUMPS[this.activeStuntJumpIdx];
+        if (jump) {
+          const heightAboveBase = active.position.y - jump.position.y;
+          if (heightAboveBase > this.stuntPeakAirMeters) {
+            this.stuntPeakAirMeters = heightAboveBase;
+          }
+          const nearGround = active.position.y - groundY < 1.15;
+          if (nearGround) {
+            const travelDist = Math.hypot(
+              active.position.x - jump.position.x,
+              active.position.z - jump.position.z
+            );
+            if (this.stuntPeakAirMeters > 1.6 && travelDist >= jump.landingMinDistance * 0.5) {
+              if (this.gameplay.awardStuntJump(jump.id, jump.rewardCash)) {
+                this.ui.showBanner(
+                  'STUNT JUMP COMPLETED!',
+                  `${jump.name} (+$${jump.rewardCash})`,
+                  'cyan',
+                  3200
+                );
+                this.audio.playFanfare('stunt');
+                this.audio.playCashChime();
+              }
+            }
+            this.activeStuntJumpIdx = null;
+            this.stuntPeakAirMeters = 0;
+          }
+        } else {
+          this.activeStuntJumpIdx = null;
+          this.stuntPeakAirMeters = 0;
+        }
+      }
+    } else {
+      this.activeStuntJumpIdx = null;
+      this.stuntPeakAirMeters = 0;
+    }
+
     this.eventBus.flush();
   }
 
@@ -495,6 +598,12 @@ export class GameRuntime {
       }
     }
 
+    for (const stolen of this.stolenVehicles.values()) {
+      if (this.ecsWorld.getInterpolatedTransform(stolen.entityId, alpha, this.tmpPos, this.tmpRot)) {
+        this.renderEngine.setEntityTransform(stolen.entityId, this.tmpPos, this.tmpRot);
+      }
+    }
+
     this.syncProtagonistVisuals(frameDt, alpha);
     this.syncLivingWorldPools(frameDt);
     this.worldSystem.syncTrafficLights(this.resolveTrafficLightPhaseAt);
@@ -503,6 +612,7 @@ export class GameRuntime {
     this.renderEngine.render(alpha, frameDt);
     this.updateAudioFrame();
     this.pushHudSnapshot(alpha);
+    this.ui.setNitroLevel(this.nitroFuel);
     this.ui.update(frameDt, alpha);
   }
 
@@ -689,6 +799,10 @@ export class GameRuntime {
       this.audio.stopSound(this.policeHelicopter.soundHandle);
       this.policeHelicopter.soundHandle = null;
     }
+    for (const stolen of this.stolenVehicles.values()) {
+      this.renderEngine.unregisterEntityMesh(stolen.entityId);
+    }
+    this.stolenVehicles.clear();
     this.renderEngine.getScene().remove(this.livingWorldGroup);
     this.livingWorldGroup.clear();
     this.trafficPool.length = 0;
@@ -717,6 +831,11 @@ export class GameRuntime {
     if (this.luciaCharMesh) {
       const speed = luciaState ? Math.hypot(luciaState.velocity.x, luciaState.velocity.z) : 0;
       animateCharacterMesh(this.luciaCharMesh, speed, this.elapsedSec);
+      const luciaWeapon = this.gameplay.getInventory('lucia').equippedWeapon;
+      if (luciaWeapon !== this.lastLuciaWeapon) {
+        this.lastLuciaWeapon = luciaWeapon;
+        attachWeaponToCharacter(this.luciaCharMesh, luciaWeapon);
+      }
     }
 
     const jasonHandle = this.gameplay.protagonists.getCharacterHandle('jason');
@@ -724,6 +843,11 @@ export class GameRuntime {
     if (this.jasonCharMesh) {
       const speed = jasonState ? Math.hypot(jasonState.velocity.x, jasonState.velocity.z) : 0;
       animateCharacterMesh(this.jasonCharMesh, speed, this.elapsedSec);
+      const jasonWeapon = this.gameplay.getInventory('jason').equippedWeapon;
+      if (jasonWeapon !== this.lastJasonWeapon) {
+        this.lastJasonWeapon = jasonWeapon;
+        attachWeaponToCharacter(this.jasonCharMesh, jasonWeapon);
+      }
     }
 
     const luciaProfile = this.gameplay.getProtagonist('lucia');
@@ -762,30 +886,82 @@ export class GameRuntime {
       }
     }
 
-    // Engine smoke VFX when active protagonist's personal vehicle engineHealth < 65
+    // Update wheels & damage visuals for any carjacked vehicles
+    for (const stolen of this.stolenVehicles.values()) {
+      const tel = this.physics.getVehicleTelemetry(stolen.handle);
+      if (!tel) continue;
+      const spin = ((tel.speedKmh / 3.6) / 0.36) * frameDt;
+      for (let i = 0; i < stolen.wheels.length; i++) {
+        const w = stolen.wheels[i];
+        if (w) w.rotation.x += spin;
+      }
+      applyVehicleDamageVisuals(
+        stolen.innerMesh,
+        tel.damage,
+        activeVeh === stolen.handle && this.input.backward
+      );
+    }
+
+    // Engine smoke, headlights & nitro flame VFX for active vehicle (personal or stolen)
     const activeProfile = activeId === 'lucia' ? luciaProfile : jasonProfile;
-    const activePersonalTel = activeId === 'lucia' ? luciaVehTel : jasonVehTel;
+    const stolenActive = activeVeh !== null ? this.stolenVehicles.get(activeVeh) : undefined;
+    const activeVehEntityId = stolenActive?.entityId ?? activeProfile.personalVehicleEntityId;
+    const activeVehTel =
+      activeVeh !== null
+        ? this.physics.getVehicleTelemetry(activeVeh)
+        : activeId === 'lucia'
+          ? luciaVehTel
+          : jasonVehTel;
+
     if (
-      activePersonalTel &&
-      activePersonalTel.damage.engineHealth < 65 &&
-      activeProfile.personalVehicleEntityId !== null &&
+      activeVehEntityId !== null &&
       this.ecsWorld.getInterpolatedTransform(
-        activeProfile.personalVehicleEntityId,
+        activeVehEntityId,
         alpha,
         this.tmpVehPos,
         this.tmpVehRot
       )
     ) {
       const yaw = yawFromQuat(this.tmpVehRot);
-      const hoodPos: Vec3 = {
-        x: this.tmpVehPos.x + Math.sin(yaw) * 1.45,
-        y: this.tmpVehPos.y + 0.45,
-        z: this.tmpVehPos.z + Math.cos(yaw) * 1.45,
-      };
-      const intensity = Math.min(1, (65 - activePersonalTel.damage.engineHealth) / 65);
-      this.renderEngine.setVehicleSmoke(hoodPos, intensity);
+      const fwdX = Math.sin(yaw);
+      const fwdZ = Math.cos(yaw);
+      const forwardVec: Vec3 = { x: fwdX, y: 0, z: fwdZ };
+
+      if (activeVehTel && activeVehTel.damage.engineHealth < 65) {
+        const hoodPos: Vec3 = {
+          x: this.tmpVehPos.x + fwdX * 1.45,
+          y: this.tmpVehPos.y + 0.45,
+          z: this.tmpVehPos.z + fwdZ * 1.45,
+        };
+        const intensity = Math.min(1, (65 - activeVehTel.damage.engineHealth) / 65);
+        this.renderEngine.setVehicleSmoke(hoodPos, intensity);
+      } else {
+        this.renderEngine.setVehicleSmoke(null, 0);
+      }
+
+      if (activeVeh !== null) {
+        const lightsOn = this.headlightsManualOn || this.renderEngine.timeOfDay.isNight;
+        const bumperPos: Vec3 = {
+          x: this.tmpVehPos.x + fwdX * 2.1,
+          y: this.tmpVehPos.y + 0.25,
+          z: this.tmpVehPos.z + fwdZ * 2.1,
+        };
+        this.renderEngine.setVehicleHeadlights(bumperPos, forwardVec, lightsOn);
+
+        const tailPos: Vec3 = {
+          x: this.tmpVehPos.x - fwdX * 2.25,
+          y: this.tmpVehPos.y - 0.15,
+          z: this.tmpVehPos.z - fwdZ * 2.25,
+        };
+        this.renderEngine.setNitroFlame(tailPos, forwardVec, this.nitroWasActive);
+      } else {
+        this.renderEngine.setVehicleHeadlights(null, forwardVec, false);
+        this.renderEngine.setNitroFlame(null, forwardVec, false);
+      }
     } else {
       this.renderEngine.setVehicleSmoke(null, 0);
+      this.renderEngine.setVehicleHeadlights(null, { x: 0, y: 0, z: 1 }, false);
+      this.renderEngine.setNitroFlame(null, { x: 0, y: 0, z: 1 }, false);
     }
   }
 
@@ -1074,7 +1250,7 @@ export class GameRuntime {
         brake,
         steer,
         handbrake: this.input.space,
-        headlightsOn: this.renderEngine.timeOfDay.isNight,
+        headlightsOn: this.headlightsManualOn || this.renderEngine.timeOfDay.isNight,
         sirenOn: this.input.sirenOn,
       });
       return;
@@ -1102,14 +1278,24 @@ export class GameRuntime {
     const activeVeh = this.gameplay.protagonists.getActiveVehicleHandle();
     const inVehicle = activeVeh !== null;
 
+    const activeVehEntityId =
+      (activeVeh !== null ? this.stolenVehicles.get(activeVeh)?.entityId : undefined) ??
+      active.personalVehicleEntityId;
+
     // Smooth GTA-style vehicle chase camera alignment when pointer has been idle > 0.4s
     if (
       inVehicle &&
-      active.personalVehicleEntityId !== null &&
+      activeVehEntityId !== null &&
       this.elapsedSec - this.lastPointerMoveSec > 0.4
     ) {
-      const vehEid = active.personalVehicleEntityId;
-      if (this.ecsWorld.getInterpolatedTransform(vehEid, alpha, this.tmpVehPos, this.tmpVehRot)) {
+      if (
+        this.ecsWorld.getInterpolatedTransform(
+          activeVehEntityId,
+          alpha,
+          this.tmpVehPos,
+          this.tmpVehRot
+        )
+      ) {
         const vehYaw = yawFromQuat(this.tmpVehRot);
         const diff = normalizeAngleDiff(vehYaw, this.input.cameraYawRad);
         const blend = 1 - Math.exp(-3.4 * Math.min(frameDt, 0.1));
@@ -1119,24 +1305,56 @@ export class GameRuntime {
 
     const yaw = this.input.cameraYawRad;
     const pitch = this.input.cameraPitchRad;
+    const preset = CAMERA_PRESET_ORDER[this.cameraPresetIndex] ?? 'close';
 
-    const dist = inVehicle ? 6.8 : this.gameplay.isInCover ? 3.2 : 4.4;
-    const heightOffset = inVehicle ? 2.1 : 1.55;
+    let dist: number;
+    let heightOffset: number;
+    if (preset === 'hood') {
+      dist = inVehicle ? 0.55 : 1.9;
+      heightOffset = inVehicle ? 1.25 : 1.55;
+    } else if (preset === 'far') {
+      dist = inVehicle ? 9.4 : this.gameplay.isInCover ? 3.8 : 6.0;
+      heightOffset = inVehicle ? 2.8 : 1.85;
+    } else {
+      dist = inVehicle ? 6.8 : this.gameplay.isInCover ? 3.2 : 4.4;
+      heightOffset = inVehicle ? 2.1 : 1.55;
+    }
 
-    const camPos: Vec3 = {
-      x: active.position.x - Math.sin(yaw) * Math.cos(pitch) * dist,
-      y: active.position.y + heightOffset + Math.sin(pitch) * dist,
-      z: active.position.z - Math.cos(yaw) * Math.cos(pitch) * dist,
-    };
+    const camPos: Vec3 =
+      preset === 'hood' && inVehicle
+        ? {
+            x: active.position.x + Math.sin(yaw) * 0.45,
+            y: active.position.y + 1.25,
+            z: active.position.z + Math.cos(yaw) * 0.45,
+          }
+        : {
+            x: active.position.x - Math.sin(yaw) * Math.cos(pitch) * dist,
+            y: active.position.y + heightOffset + Math.sin(pitch) * dist,
+            z: active.position.z - Math.cos(yaw) * Math.cos(pitch) * dist,
+          };
 
-    const target: Vec3 = {
-      x: active.position.x,
-      y: active.position.y + (inVehicle ? 0.9 : 1.35),
-      z: active.position.z,
-    };
+    const target: Vec3 =
+      preset === 'hood' && inVehicle
+        ? {
+            x: active.position.x + Math.sin(yaw) * 18,
+            y: active.position.y + 1.15 - Math.sin(pitch) * 4,
+            z: active.position.z + Math.cos(yaw) * 18,
+          }
+        : {
+            x: active.position.x,
+            y: active.position.y + (inVehicle ? 0.9 : 1.35),
+            z: active.position.z,
+          };
 
     this.renderEngine.setCameraState({
-      mode: inVehicle ? 'vehicle_chase' : this.gameplay.isInCover ? 'cover' : 'third_person',
+      mode:
+        preset === 'hood' && inVehicle
+          ? 'vehicle_hood'
+          : inVehicle
+            ? 'vehicle_chase'
+            : this.gameplay.isInCover
+              ? 'cover'
+              : 'third_person',
       position: camPos,
       target,
       yawRad: yaw,
@@ -1268,12 +1486,17 @@ export class GameRuntime {
 
     let prompt: string | null = null;
     const activeIntr = this.worldSystem.getActiveInterior();
-    if (activeIntr && activeIntr.type === 'safehouse') {
+    const nearShop =
+      activeIntr?.type === 'weapon_shop' ||
+      Math.hypot(active.position.x - 245, active.position.z - 124) < 10;
+    if (nearShop) {
+      prompt = "[E] Ammu-Vice Shop & Pay'n'Spray";
+    } else if (activeIntr && activeIntr.type === 'safehouse') {
       prompt = '[E] Rest & Save at Safehouse';
     } else if (activeVeh === null && this.gameplay.isNearPersonalVehicleTrunk()) {
       prompt = '[F] Enter Vehicle  |  [B] Open Trunk Stash';
     } else if (activeVeh !== null) {
-      prompt = '[F] Exit Vehicle  |  [R] Radio';
+      prompt = '[F] Exit  |  [Shift] Nitro  |  [L] Lights  |  [V] Cam';
     } else if (activeIntr) {
       prompt = `Inside ${activeIntr.name}`;
     }
@@ -1295,11 +1518,14 @@ export class GameRuntime {
       rendererBackend: this.renderEngine.backend,
     };
 
+    const activeVehEntityId =
+      (activeVeh !== null ? this.stolenVehicles.get(activeVeh)?.entityId : undefined) ??
+      active.personalVehicleEntityId;
     let playerHeadingRad = this.input.cameraYawRad;
-    if (activeVeh !== null && active.personalVehicleEntityId !== null) {
+    if (activeVeh !== null && activeVehEntityId !== null) {
       if (
         this.ecsWorld.getInterpolatedTransform(
-          active.personalVehicleEntityId,
+          activeVehEntityId,
           alpha,
           this.tmpVehPos,
           this.tmpVehRot
@@ -1487,10 +1713,12 @@ export class GameRuntime {
       this.eventBus.on('mission:updated', (p) => {
         this.refreshGpsRoute(this.gameplay.getActiveProtagonist().position);
         if (p.status === 'completed') {
+          this.audio.playFanfare('mission');
+          this.audio.playCashChime();
           if (this.gameplay.isAllMissionsCompleted()) {
             this.ui.showBanner(
               'VICE CITY COMPLETE',
-              'All Vice Strip story missions finished!',
+              'All 5 Vice City story missions finished!',
               'cyan',
               5500
             );
@@ -1583,6 +1811,29 @@ export class GameRuntime {
           this.renderEngine.spawnMuzzleFlash(muzzlePos);
           if (hit.hit) {
             this.renderEngine.spawnImpactSparks(hit.point, false);
+            if (hit.entityId !== null) {
+              this.ui.flashHitmarker();
+            }
+          } else {
+            // Also check proximity to AI police / pedestrian render snapshots for instant feedback
+            const police = this.ai.getPoliceRenderSnapshot();
+            for (let i = 0; i < police.length; i++) {
+              const p = police[i];
+              if (!p) continue;
+              const toPx = p.position.x - muzzlePos.x;
+              const toPy = p.position.y + 0.9 - muzzlePos.y;
+              const toPz = p.position.z - muzzlePos.z;
+              const proj = toPx * dirVec.x + toPy * dirVec.y + toPz * dirVec.z;
+              if (proj > 0 && proj < 75) {
+                const perpSq =
+                  toPx * toPx + toPy * toPy + toPz * toPz - proj * proj;
+                if (perpSq < 2.25) {
+                  this.ui.flashHitmarker();
+                  this.renderEngine.spawnImpactSparks(p.position, false);
+                  break;
+                }
+              }
+            }
           }
         }
       }
@@ -1640,7 +1891,7 @@ export class GameRuntime {
         this.input.space = true;
         break;
       case 'KeyF':
-        void this.gameplay.tryEnterOrExitNearestVehicle();
+        void this.handleVehicleEnterExitOrCarjack();
         break;
       case 'Tab':
         e.preventDefault?.();
@@ -1656,11 +1907,54 @@ export class GameRuntime {
         }
         break;
       }
-      case 'KeyT':
-      case 'KeyG': {
+      case 'KeyT': {
         const nextId: ProtagonistId =
           this.gameplay.activeProtagonistId === 'lucia' ? 'jason' : 'lucia';
         void this.gameplay.switchProtagonist(nextId);
+        break;
+      }
+      case 'KeyG': {
+        if (this.gameplay.protagonists.getActiveVehicleHandle() !== null) {
+          this.soundCarHorn();
+        } else {
+          const nextId: ProtagonistId =
+            this.gameplay.activeProtagonistId === 'lucia' ? 'jason' : 'lucia';
+          void this.gameplay.switchProtagonist(nextId);
+        }
+        break;
+      }
+      case 'KeyN':
+        if (this.gameplay.protagonists.getActiveVehicleHandle() !== null) {
+          this.soundCarHorn();
+        }
+        break;
+      case 'KeyL':
+        this.headlightsManualOn = !this.headlightsManualOn;
+        if (this.gameplay.protagonists.getActiveVehicleHandle() !== null) {
+          const activeVeh = this.gameplay.protagonists.getActiveVehicleHandle()!;
+          const stolen = this.stolenVehicles.get(activeVeh);
+          if (
+            stolen &&
+            (stolen.vehicleClass === 'police_cruiser' ||
+              stolen.vehicleClass === 'police_interceptor')
+          ) {
+            this.input.sirenOn = !this.input.sirenOn;
+          }
+        }
+        this.ui.showNotification(
+          'Vehicle Lights',
+          `Headlights ${this.headlightsManualOn ? 'ON' : 'OFF'}${this.input.sirenOn ? ' • Siren ON' : ''}`,
+          1600
+        );
+        break;
+      case 'KeyV': {
+        this.cameraPresetIndex = (this.cameraPresetIndex + 1) % CAMERA_PRESET_ORDER.length;
+        const label = CAMERA_PRESET_ORDER[this.cameraPresetIndex] ?? 'close';
+        this.ui.showNotification(
+          'Camera Angle',
+          label === 'hood' ? 'Hood / First-Person' : label === 'far' ? 'Far Chase' : 'Close Chase',
+          1500
+        );
         break;
       }
       case 'KeyC':
@@ -1696,6 +1990,13 @@ export class GameRuntime {
       case 'KeyE': {
         const activeIntr = this.worldSystem.getActiveInterior();
         const activePos = this.gameplay.getActiveProtagonist().position;
+        const nearShop =
+          activeIntr?.type === 'weapon_shop' ||
+          Math.hypot(activePos.x - 245, activePos.z - 124) < 10;
+        if (nearShop) {
+          this.openAmmuViceShop();
+          break;
+        }
         const nearSafehouse =
           activeIntr?.type === 'safehouse' ||
           Math.hypot(activePos.x - 245, activePos.z - 48) < 10;
@@ -1789,6 +2090,141 @@ export class GameRuntime {
       default:
         break;
     }
+  }
+
+  private async handleVehicleEnterExitOrCarjack(): Promise<void> {
+    const handled = await this.gameplay.tryEnterOrExitNearestVehicle();
+    if (handled) {
+      return;
+    }
+
+    if (this.gameplay.protagonists.getActiveVehicleHandle() !== null) {
+      return;
+    }
+
+    const active = this.gameplay.getActiveProtagonist();
+    const px = active.position.x;
+    const pz = active.position.z;
+    const maxDistSq = 6.5 * 6.5;
+
+    let bestDistSq = maxDistSq;
+    let bestClass: VehicleClass | null = null;
+    let bestPos: Vec3 | null = null;
+    let bestHeading = 0;
+    let bestSeed = 101;
+
+    const traffic = this.ai.getTrafficRenderSnapshot();
+    for (let i = 0; i < traffic.length; i++) {
+      const t = traffic[i];
+      if (!t) continue;
+      const dx = t.position.x - px;
+      const dz = t.position.z - pz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestClass = t.vehicleClass;
+        bestPos = {
+          x: t.position.x,
+          y: this.worldSystem.getGroundHeightAt(t.position.x, t.position.z) + 0.75,
+          z: t.position.z,
+        };
+        bestHeading = t.headingRad;
+        bestSeed = 100 + t.colorIndex * 37;
+      }
+    }
+
+    const police = this.ai.getPoliceRenderSnapshot();
+    for (let i = 0; i < police.length; i++) {
+      const p = police[i];
+      if (!p || (p.unitType !== 'patrol_cruiser' && p.unitType !== 'tactical_interceptor')) {
+        continue;
+      }
+      const dx = p.position.x - px;
+      const dz = p.position.z - pz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestClass = p.unitType === 'tactical_interceptor' ? 'police_interceptor' : 'police_cruiser';
+        bestPos = {
+          x: p.position.x,
+          y: this.worldSystem.getGroundHeightAt(p.position.x, p.position.z) + 0.75,
+          z: p.position.z,
+        };
+        bestHeading = p.headingRad;
+        bestSeed = 500 + i;
+      }
+    }
+
+    if (bestClass !== null && bestPos !== null) {
+      const stolen = await this.gameplay.stealAndEnterVehicle(bestClass, bestPos, bestHeading);
+      if (stolen) {
+        const pivot = new THREE.Group();
+        const innerMesh = createProceduralVehicleMesh(bestClass, bestSeed);
+        innerMesh.position.y = -0.68;
+        pivot.add(innerMesh);
+        this.renderEngine.registerEntityMesh(stolen.entityId, pivot);
+        this.stolenVehicles.set(stolen.handle, {
+          entityId: stolen.entityId,
+          handle: stolen.handle,
+          vehicleClass: bestClass,
+          pivot,
+          innerMesh,
+          wheels: this.extractWheels(innerMesh),
+        });
+        this.ui.showNotification(
+          'Vehicle Carjacked',
+          `Entered ${bestClass.replace(/_/g, ' ')}`,
+          2200
+        );
+      }
+    }
+  }
+
+  private soundCarHorn(): void {
+    this.audio.playCarHorn();
+    const active = this.gameplay.getActiveProtagonist();
+    this.ai.notifyGunshot(active.position, 22);
+  }
+
+  private openAmmuViceShop(): void {
+    const active = this.gameplay.getActiveProtagonist();
+    this.ui.openShopModal(active.cash, this.gameplay.getInventory(active.id), {
+      onBuyWeaponOrAmmo: (weaponId, cost) => {
+        const res = this.gameplay.purchaseWeaponOrAmmo(weaponId, cost);
+        if (res.ok) {
+          this.audio.playCashChime();
+          this.ui.showNotification('Ammu-Vice', res.message, 2200);
+        } else {
+          this.audio.playUiClick('error');
+        }
+        return res;
+      },
+      onPayAndSpray: (cost, paintHex) => {
+        const ok = this.gameplay.payAndSprayVehicle(cost);
+        if (ok) {
+          this.audio.playCashChime();
+          const activeVeh = this.gameplay.protagonists.getActiveVehicleHandle();
+          const stolenMesh =
+            activeVeh !== null ? this.stolenVehicles.get(activeVeh)?.innerMesh : undefined;
+          const personalMesh = active.id === 'lucia' ? this.luciaCarMesh : this.jasonCarMesh;
+          const targetMesh = stolenMesh ?? personalMesh;
+          if (targetMesh && paintHex !== undefined) {
+            setVehiclePaintColor(targetMesh, paintHex);
+          }
+          this.ui.showNotification(
+            "Pay'n'Spray",
+            'Vehicle repaired, resprayed & Wanted cleared!',
+            2600
+          );
+        } else {
+          this.audio.playUiClick('error');
+        }
+        return ok;
+      },
+      onClose: () => {
+        this.ui.closeShopModal();
+      },
+    });
   }
 
   public getWorkerPreference(): boolean {

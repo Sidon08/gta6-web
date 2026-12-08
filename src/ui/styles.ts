@@ -367,6 +367,35 @@ export const VICE_UI_STYLES = `
   text-shadow: 0 0 8px rgba(255, 184, 77, 0.85);
 }
 
+.vice-nitro-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.vice-nitro-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #00f0ff;
+}
+
+.vice-nitro-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(0, 240, 255, 0.14);
+  overflow: hidden;
+}
+
+.vice-nitro-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #0099ff, #00f0ff, #ffffff);
+  box-shadow: 0 0 8px rgba(0, 240, 255, 0.7);
+}
+
 /* Bottom-center Interaction Prompt */
 .vice-interaction-prompt {
   position: absolute;
@@ -384,7 +413,7 @@ export const VICE_UI_STYLES = `
   display: none;
 }
 
-/* Crosshair */
+/* Crosshair & Hitmarker */
 .vice-crosshair {
   position: absolute;
   top: 50%;
@@ -395,6 +424,42 @@ export const VICE_UI_STYLES = `
   border-radius: 50%;
   border: 1.5px solid rgba(255, 255, 255, 0.75);
   box-shadow: 0 0 6px rgba(0, 240, 255, 0.7);
+}
+
+.vice-hitmarker {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.06s ease-out;
+}
+
+.vice-hitmarker.active {
+  opacity: 1;
+}
+
+.vice-hitmarker::before,
+.vice-hitmarker::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 18px;
+  height: 2px;
+  background: #ff2e63;
+  box-shadow: 0 0 8px rgba(255, 46, 99, 0.9);
+}
+
+.vice-hitmarker::before {
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.vice-hitmarker::after {
+  transform: translate(-50%, -50%) rotate(-45deg);
 }
 
 /* Modal & Wheel Overlay Backdrop */
@@ -605,15 +670,38 @@ export const VICE_UI_STYLES = `
 /* Telemetry Overlay (F3) */
 .vice-telemetry {
   position: absolute;
-  top: 18px;
+  top: 10px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 10px 14px;
+  padding: 8px 12px;
   font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
   font-size: 11px;
-  line-height: 1.45;
-  min-width: 340px;
+  line-height: 1.38;
+  max-width: 500px;
+  min-width: 0;
   border-color: rgba(93, 255, 176, 0.5);
+}
+
+.vice-shop-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(8, 6, 20, 0.65);
+  border: 1px solid rgba(93, 255, 176, 0.35);
+}
+
+.vice-shop-cash {
+  font-size: 16px;
+  font-weight: 900;
+  color: #5dffb0;
+}
+
+.vice-shop-status {
+  font-size: 12px;
+  color: #00f0ff;
 }
 
 .vice-telemetry.hidden {

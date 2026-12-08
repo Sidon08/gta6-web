@@ -112,6 +112,8 @@ export type PhysicsWorkerRequest =
     }
   | { readonly type: 'destroyVehicle'; readonly handle: VehicleHandle }
   | { readonly type: 'setVehicleInput'; readonly handle: VehicleHandle; readonly input: VehicleInput }
+  | { readonly type: 'setVehicleBoost'; readonly handle: VehicleHandle; readonly active: boolean }
+  | { readonly type: 'repairVehicle'; readonly handle: VehicleHandle }
   | {
       readonly type: 'createCharacter';
       readonly requestId: number;
@@ -200,4 +202,5 @@ export type PhysicsWorkerResponse =
       readonly bodyHandle: BodyHandle;
     }
   | { readonly type: 'raycast:result'; readonly requestId: number; readonly hit: RaycastHit }
+  | { readonly type: 'vehicle:telemetry'; readonly telemetry: VehicleRuntimeTelemetry }
   | { readonly type: 'step:done'; readonly output: PhysicsStepOutput };

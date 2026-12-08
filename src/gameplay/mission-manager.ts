@@ -68,6 +68,7 @@ interface SavePayloadV1 {
   readonly protagonists: Record<ProtagonistId, SerializedProtagonistState>;
   readonly inventories: Record<ProtagonistId, SerializedInventoryData>;
   readonly missionStatuses: Record<string, MissionStatus>;
+  readonly completedStuntJumps?: readonly string[];
 }
 
 const LOCAL_SAVE_KEY = 'gta6_vice_save_v1';
@@ -76,6 +77,8 @@ const MISSION_CHAIN_ORDER: readonly string[] = [
   'ocean_drive_heat',
   'causeway_run',
   'club_malibu_drop',
+  'bayside_pier_heist',
+  'vice_city_finale',
 ];
 
 function asMissionId(id: string): MissionId {
@@ -183,6 +186,72 @@ function createInitialMissions(): MutableMission[] {
         },
       ],
     },
+    {
+      missionId: asMissionId('bayside_pier_heist'),
+      title: 'Bayside Pier Heist',
+      status: 'available',
+      currentObjectiveIndex: 0,
+      rewardCash: 8500,
+      objectives: [
+        {
+          id: 'bph_1_pier',
+          description: 'Head to the Ocean Beach Pier',
+          targetPosition: { x: 332, y: 2.0, z: -24 },
+          triggerKind: 'reach_point',
+          radiusMeters: 16,
+          isCompleted: false,
+        },
+        {
+          id: 'bph_2_wheel',
+          description: 'Clear any heat and reach the Vice Star Wheel',
+          targetPosition: { x: 342, y: 2.0, z: -24 },
+          triggerKind: 'reach_point_wanted_clear',
+          radiusMeters: 16,
+          isCompleted: false,
+        },
+        {
+          id: 'bph_3_safehouse',
+          description: 'Return the heist haul to Ocean View Safehouse',
+          targetPosition: { x: 245, y: 2.2, z: 48 },
+          triggerKind: 'reach_point',
+          radiusMeters: 14,
+          isCompleted: false,
+        },
+      ],
+    },
+    {
+      missionId: asMissionId('vice_city_finale'),
+      title: 'Vice City Finale',
+      status: 'available',
+      currentObjectiveIndex: 0,
+      rewardCash: 15000,
+      objectives: [
+        {
+          id: 'vcf_1_vehicle',
+          description: 'Get inside a getaway vehicle for the final run',
+          targetPosition: null,
+          triggerKind: 'in_vehicle',
+          radiusMeters: 0,
+          isCompleted: false,
+        },
+        {
+          id: 'vcf_2_downtown',
+          description: 'High-speed run across the Causeway to Downtown',
+          targetPosition: { x: -240, y: 2.2, z: 0 },
+          triggerKind: 'reach_point_in_vehicle',
+          radiusMeters: 18,
+          isCompleted: false,
+        },
+        {
+          id: 'vcf_3_club',
+          description: 'Make the final drop inside Club Malibu',
+          targetPosition: { x: 230, y: 2.2, z: -96 },
+          triggerKind: 'reach_point',
+          radiusMeters: 14,
+          isCompleted: false,
+        },
+      ],
+    },
   ];
 }
 
@@ -229,6 +298,7 @@ export class MissionManager {
 
   private firedInZoneFlag = false;
   private retrievedFromTrunkFlag = false;
+  private readonly completedStuntJumps = new Set<string>();
 
   public constructor(deps: MissionManagerDeps) {
     this.deps = deps;
@@ -292,6 +362,22 @@ export class MissionManager {
 
   public isAllMissionsCompleted(): boolean {
     return this.missions.every((m) => m.status === 'completed');
+  }
+
+  public awardStuntJump(jumpId: string, rewardCash = 500): boolean {
+    if (jumpId.trim().length === 0 || this.completedStuntJumps.has(jumpId)) {
+      return false;
+    }
+    this.completedStuntJumps.add(jumpId);
+    if (rewardCash > 0) {
+      this.deps.protagonists.addCash(rewardCash);
+    }
+    void this.saveToLocalOrCloud();
+    return true;
+  }
+
+  public getCompletedStuntJumps(): readonly string[] {
+    return Array.from(this.completedStuntJumps);
   }
 
   public getActiveOpenWorldEvent(): OpenWorldEventState {
@@ -455,6 +541,7 @@ export class MissionManager {
       protagonists: this.deps.protagonists.serializeStates(),
       inventories: this.deps.inventory.serializeInventories(),
       missionStatuses,
+      completedStuntJumps: Array.from(this.completedStuntJumps),
     };
 
     const json = JSON.stringify(payload);
@@ -561,6 +648,13 @@ export class MissionManager {
         const savedStatus = parsed.missionStatuses[m.missionId];
         if (savedStatus === 'completed' || savedStatus === 'available' || savedStatus === 'failed') {
           m.status = savedStatus;
+        }
+      }
+    }
+    if (Array.isArray(parsed.completedStuntJumps)) {
+      for (const jumpId of parsed.completedStuntJumps) {
+        if (typeof jumpId === 'string' && jumpId.length > 0) {
+          this.completedStuntJumps.add(jumpId);
         }
       }
     }

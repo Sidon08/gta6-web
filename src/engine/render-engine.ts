@@ -95,12 +95,6 @@ export class RenderEngine implements IRenderEngine {
   private postProcessing: PostProcessingPipeline | null = null;
 
   private renderer: GenericRendererLike | null = null;
-  private webglRenderer: THREE.WebGLRenderer | null = null;
-  private pmremGenerator: THREE.PMREMGenerator | null = null;
-  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
-  private envScene: THREE.Scene | null = null;
-  private envSkyMesh: THREE.Mesh | null = null;
-  private lastEnvUpdateHour = -999;
 
   private _backend: RendererBackend = 'webgl2';
   private _isHeadless = false;
@@ -138,6 +132,16 @@ export class RenderEngine implements IRenderEngine {
   private smokeEmitZ = 0;
   private smokeEmitIntensity = 0;
   private smokeEmitCooldown = 0;
+
+  private readonly headlightLeft: THREE.SpotLight;
+  private readonly headlightRight: THREE.SpotLight;
+  private readonly headlightTargetLeft = new THREE.Object3D();
+  private readonly headlightTargetRight = new THREE.Object3D();
+
+  private readonly nitroConeGeo: THREE.ConeGeometry;
+  private readonly nitroFlameMat: THREE.MeshBasicMaterial;
+  private readonly nitroFlameLeft: THREE.Mesh;
+  private readonly nitroFlameRight: THREE.Mesh;
   private readonly oceanUniformState: OceanUniformState = {
     timeSeconds: 0,
     waveAmplitudeScale: 1,
@@ -258,6 +262,35 @@ export class RenderEngine implements IRenderEngine {
         baseOpacity: 0.45,
       });
     }
+
+    // Pre-allocated Vehicle Headlights (2 SpotLights)
+    this.headlightLeft = new THREE.SpotLight(0xfff4d6, 0, 48, 0.52, 0.45, 2);
+    this.headlightLeft.visible = false;
+    this.headlightLeft.target = this.headlightTargetLeft;
+    this.scene.add(this.headlightLeft, this.headlightTargetLeft);
+
+    this.headlightRight = new THREE.SpotLight(0xfff4d6, 0, 48, 0.52, 0.45, 2);
+    this.headlightRight.visible = false;
+    this.headlightRight.target = this.headlightTargetRight;
+    this.scene.add(this.headlightRight, this.headlightTargetRight);
+
+    // Pre-allocated Twin Nitro Exhaust Flames
+    this.nitroConeGeo = new THREE.ConeGeometry(0.16, 1.45, 10);
+    this.nitroConeGeo.rotateX(Math.PI / 2);
+    this.nitroFlameMat = new THREE.MeshBasicMaterial({
+      color: 0x38f2ff,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.nitroFlameLeft = new THREE.Mesh(this.nitroConeGeo, this.nitroFlameMat);
+    this.nitroFlameLeft.visible = false;
+    this.nitroFlameLeft.frustumCulled = false;
+    this.nitroFlameRight = new THREE.Mesh(this.nitroConeGeo, this.nitroFlameMat);
+    this.nitroFlameRight.visible = false;
+    this.nitroFlameRight.frustumCulled = false;
+    this.scene.add(this.nitroFlameLeft, this.nitroFlameRight);
   }
 
   public get backend(): RendererBackend {
@@ -324,7 +357,6 @@ export class RenderEngine implements IRenderEngine {
     this.oceanController = await createOceanMeshController(this._backend === 'webgpu');
     this.scene.add(this.oceanController.mesh);
 
-    this.setupEnvironmentReflection();
     this.applyGraphicsSettings(this._graphicsSettings);
     this._initialized = true;
   }
@@ -419,7 +451,6 @@ export class RenderEngine implements IRenderEngine {
       glRenderer.setPixelRatio(effectiveDpr);
       glRenderer.setSize(this._viewportWidth, this._viewportHeight, false);
 
-      this.webglRenderer = glRenderer;
       this.renderer = glRenderer as unknown as GenericRendererLike;
       this._isHeadless = false;
 
@@ -433,47 +464,9 @@ export class RenderEngine implements IRenderEngine {
         this._graphicsSettings.bloomEnabled
       );
     } catch {
-      this.webglRenderer = null;
       this.renderer = null;
       this._isHeadless = true;
     }
-  }
-
-  private setupEnvironmentReflection(): void {
-    if (this._isHeadless || !this.webglRenderer) return;
-    try {
-      this.pmremGenerator = new THREE.PMREMGenerator(this.webglRenderer);
-      this.pmremGenerator.compileEquirectangularShader();
-
-      this.envScene = new THREE.Scene();
-      const geo = new THREE.SphereGeometry(20, 16, 12);
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x1a8fb8,
-        side: THREE.BackSide,
-      });
-      this.envSkyMesh = new THREE.Mesh(geo, mat);
-      this.envScene.add(this.envSkyMesh);
-      this.refreshEnvironmentMap(true);
-    } catch {
-      this.pmremGenerator = null;
-    }
-  }
-
-  private refreshEnvironmentMap(force = false): void {
-    if (!this.pmremGenerator || !this.envScene || !this.envSkyMesh) return;
-    const hour = this.atmosphere.getTimeOfDay().hour;
-    if (!force && Math.abs(hour - this.lastEnvUpdateHour) < 0.25) return;
-
-    this.lastEnvUpdateHour = hour;
-    const mat = this.envSkyMesh.material as THREE.MeshBasicMaterial;
-    mat.color.copy(this.atmosphere.currentHorizonColor).lerp(this.atmosphere.currentMidColor, 0.45);
-
-    const nextTarget = this.pmremGenerator.fromScene(this.envScene, 0.04);
-    if (this.envRenderTarget) {
-      this.envRenderTarget.dispose();
-    }
-    this.envRenderTarget = nextTarget;
-    this.scene.environment = nextTarget.texture;
   }
 
   private computeEffectivePixelRatio(): number {
@@ -675,6 +668,89 @@ export class RenderEngine implements IRenderEngine {
     this.smokeEmitIntensity = clamped;
   }
 
+  public setVehicleHeadlights(pos: Vec3 | null, forward: Vec3, enabled: boolean): void {
+    if (pos === null || !enabled) {
+      this.headlightLeft.visible = false;
+      this.headlightLeft.intensity = 0;
+      this.headlightRight.visible = false;
+      this.headlightRight.intensity = 0;
+      return;
+    }
+
+    const fLen = Math.hypot(forward.x, forward.y, forward.z) || 1;
+    const fx = forward.x / fLen;
+    const fy = forward.y / fLen;
+    const fz = forward.z / fLen;
+
+    // Right vector in XZ plane: cross(forward, up(0,1,0)) = (-fz, 0, fx)
+    const rLen = Math.hypot(fx, fz) || 1;
+    const rx = -fz / rLen;
+    const rz = fx / rLen;
+
+    const frontX = pos.x + fx * 1.95;
+    const frontY = pos.y + 0.42;
+    const frontZ = pos.z + fz * 1.95;
+
+    const lx = frontX - rx * 0.62;
+    const lz = frontZ - rz * 0.62;
+    const rtx = frontX + rx * 0.62;
+    const rtz = frontZ + rz * 0.62;
+
+    this.headlightLeft.position.set(lx, frontY, lz);
+    this.headlightTargetLeft.position.set(lx + fx * 22, frontY + fy * 22 - 1.2, lz + fz * 22);
+    this.headlightLeft.intensity = 24;
+    this.headlightLeft.visible = true;
+
+    this.headlightRight.position.set(rtx, frontY, rtz);
+    this.headlightTargetRight.position.set(rtx + fx * 22, frontY + fy * 22 - 1.2, rtz + fz * 22);
+    this.headlightRight.intensity = 24;
+    this.headlightRight.visible = true;
+  }
+
+  public setNitroFlame(pos: Vec3 | null, forward: Vec3, active: boolean): void {
+    if (pos === null || !active) {
+      this.nitroFlameLeft.visible = false;
+      this.nitroFlameRight.visible = false;
+      this.cameraController.setNitroFovBoost(false);
+      return;
+    }
+
+    this.cameraController.setNitroFovBoost(true);
+
+    const fLen = Math.hypot(forward.x, forward.y, forward.z) || 1;
+    const fx = forward.x / fLen;
+    const fy = forward.y / fLen;
+    const fz = forward.z / fLen;
+
+    const rLen = Math.hypot(fx, fz) || 1;
+    const rx = -fz / rLen;
+    const rz = fx / rLen;
+
+    const rearX = pos.x - fx * 2.25;
+    const rearY = pos.y + 0.14;
+    const rearZ = pos.z - fz * 2.25;
+
+    const pulse = 0.85 + 0.45 * Math.abs(Math.sin(this._elapsedSeconds * 38));
+    const widthPulse = 0.88 + 0.25 * Math.cos(this._elapsedSeconds * 47);
+    this.nitroFlameMat.color.setHex(
+      Math.sin(this._elapsedSeconds * 42) > -0.35 ? 0x38f2ff : 0xff9e38
+    );
+
+    const lx = rearX - rx * 0.42;
+    const lz = rearZ - rz * 0.42;
+    this.nitroFlameLeft.position.set(lx, rearY, lz);
+    this.nitroFlameLeft.lookAt(lx - fx * 4, rearY - fy * 4, lz - fz * 4);
+    this.nitroFlameLeft.scale.set(widthPulse, widthPulse, pulse);
+    this.nitroFlameLeft.visible = true;
+
+    const rxp = rearX + rx * 0.42;
+    const rzp = rearZ + rz * 0.42;
+    this.nitroFlameRight.position.set(rxp, rearY, rzp);
+    this.nitroFlameRight.lookAt(rxp - fx * 4, rearY - fy * 4, rzp - fz * 4);
+    this.nitroFlameRight.scale.set(widthPulse, widthPulse, pulse);
+    this.nitroFlameRight.visible = true;
+  }
+
   private updateCombatVfx(dt: number): void {
     for (let i = 0; i < this.tracerPool.length; i++) {
       const slot = this.tracerPool[i];
@@ -801,8 +877,6 @@ export class RenderEngine implements IRenderEngine {
       this.oceanController.update(this.oceanUniformState);
     }
 
-    this.refreshEnvironmentMap(false);
-
     if (this._isHeadless || !this.renderer) {
       this._drawCallsLastFrame = 0;
       this._trianglesLastFrame = 0;
@@ -869,31 +943,27 @@ export class RenderEngine implements IRenderEngine {
     this.smokePool.length = 0;
     this.smokeGeo.dispose();
 
+    this.scene.remove(
+      this.headlightLeft,
+      this.headlightRight,
+      this.headlightTargetLeft,
+      this.headlightTargetRight,
+      this.nitroFlameLeft,
+      this.nitroFlameRight
+    );
+    this.headlightLeft.dispose();
+    this.headlightRight.dispose();
+    this.nitroConeGeo.dispose();
+    this.nitroFlameMat.dispose();
+
     if (this.postProcessing) {
       this.postProcessing.dispose();
       this.postProcessing = null;
     }
 
-    if (this.envRenderTarget) {
-      this.envRenderTarget.dispose();
-      this.envRenderTarget = null;
-    }
-    if (this.envSkyMesh) {
-      this.envSkyMesh.geometry.dispose();
-      if (!Array.isArray(this.envSkyMesh.material)) {
-        this.envSkyMesh.material.dispose();
-      }
-      this.envSkyMesh = null;
-    }
-    if (this.pmremGenerator) {
-      this.pmremGenerator.dispose();
-      this.pmremGenerator = null;
-    }
-
     if (this.renderer) {
       this.renderer.dispose();
       this.renderer = null;
-      this.webglRenderer = null;
     }
     this._initialized = false;
   }

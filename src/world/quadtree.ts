@@ -70,6 +70,7 @@ interface ChunkBlueprint {
   readonly downtownBlocks: PlacementTransform[];
   readonly yellowStripes: PlacementTransform[];
   readonly whiteDashes: PlacementTransform[];
+  readonly crosswalks: PlacementTransform[];
 }
 
 const HERO_DETAIL_RADIUS_METERS = 48;
@@ -101,6 +102,8 @@ function overlapsSeamlessInterior(x: number, z: number): boolean {
   if (x >= 210 && x <= 250 && z >= 30 && z <= 66) return true;
   // Club Malibu footprint
   if (x >= 205 && x <= 250 && z >= -120 && z <= -72) return true;
+  // Ammu-Vice & Pay'n'Spray footprint
+  if (x >= 208 && x <= 250 && z >= 102 && z <= 144) return true;
   return false;
 }
 
@@ -119,6 +122,7 @@ function generateChunkBlueprint(coord: ChunkCoord, bounds: AABB, district: Distr
   const downtownBlocks: PlacementTransform[] = [];
   const yellowStripes: PlacementTransform[] = [];
   const whiteDashes: PlacementTransform[] = [];
+  const crosswalks: PlacementTransform[] = [];
 
   const seed = coord.gridX * 73856093 ^ coord.gridZ * 19349663;
   const rng = createSeededRng(seed);
@@ -212,6 +216,28 @@ function generateChunkBlueprint(coord: ChunkCoord, bounds: AABB, district: Distr
             scaleY: 0.02,
             scaleZ: 11.5,
           });
+        }
+      }
+    }
+
+    // Zebra crosswalks at avenue & cross-street intersections
+    for (const rx of nsRoadXs) {
+      if (rx < bounds.min.x || rx >= bounds.max.x) continue;
+      for (const czRoad of VICE_ROAD_LAYOUT.CROSS_STREETS_Z) {
+        if (czRoad < bounds.min.z || czRoad >= bounds.max.z) continue;
+        // 5 zebra bars across North & South edges of intersection
+        for (const zOff of [-11.5, 11.5]) {
+          for (let bx = -7.5; bx <= 7.5; bx += 3.0) {
+            crosswalks.push({
+              x: rx + bx,
+              y: LAND_ELEVATION_Y + 0.035,
+              z: czRoad + zOff,
+              rotY: 0,
+              scaleX: 1.1,
+              scaleY: 0.02,
+              scaleZ: 3.2,
+            });
+          }
         }
       }
     }
@@ -348,7 +374,7 @@ function generateChunkBlueprint(coord: ChunkCoord, bounds: AABB, district: Distr
     }
   }
 
-  return { palms, streetlamps, decoBlocks, downtownBlocks, yellowStripes, whiteDashes };
+  return { palms, streetlamps, decoBlocks, downtownBlocks, yellowStripes, whiteDashes, crosswalks };
 }
 
 interface TrackedTrafficLight {
@@ -392,6 +418,7 @@ export class QuadtreeChunkStreamer {
   private readonly downtownTowerInstanced: THREE.InstancedMesh;
   private readonly yellowStripeInstanced: THREE.InstancedMesh;
   private readonly whiteDashInstanced: THREE.InstancedMesh;
+  private readonly crosswalkInstanced: THREE.InstancedMesh;
   private readonly hlodSkylineInstanced: THREE.InstancedMesh;
   private readonly lod1LandTerrainInstanced: THREE.InstancedMesh;
 
@@ -413,10 +440,14 @@ export class QuadtreeChunkStreamer {
     this.eventBus = eventBus;
     this.physics = physics;
 
+    const roadTex = palette.getTextureSet('wet_asphalt', 1337);
     this.sharedTerrainMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.58,
-      metalness: 0.12,
+      normalMap: roadTex.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: roadTex.roughnessMap,
+      roughness: 0.62,
+      metalness: 0.14,
     });
     this.sharedHlodSkylineMaterial = new THREE.MeshStandardMaterial({
       color: 0xd9b3dd,
@@ -495,6 +526,18 @@ export class QuadtreeChunkStreamer {
     this.yellowStripeInstanced.frustumCulled = false;
     this.whiteDashInstanced.frustumCulled = false;
 
+    this.crosswalkInstanced = new THREE.InstancedMesh(
+      stripeGeo,
+      new THREE.MeshStandardMaterial({
+        color: 0xf7faff,
+        emissive: 0xdce6f5,
+        emissiveIntensity: 0.24,
+        roughness: 0.48,
+      }),
+      1024
+    );
+    this.crosswalkInstanced.frustumCulled = false;
+
     this.hlodSkylineInstanced = new THREE.InstancedMesh(
       this.hlodSkylineGeometry,
       this.sharedHlodSkylineMaterial,
@@ -507,8 +550,9 @@ export class QuadtreeChunkStreamer {
       lod1TileGeo,
       new THREE.MeshStandardMaterial({
         color: 0x3a3e46,
-        roughness: 0.72,
-        metalness: 0.1,
+        normalMap: roadTex.normalMap,
+        roughness: 0.68,
+        metalness: 0.12,
       }),
       256
     );
@@ -524,6 +568,7 @@ export class QuadtreeChunkStreamer {
       this.downtownTowerInstanced,
       this.yellowStripeInstanced,
       this.whiteDashInstanced,
+      this.crosswalkInstanced,
       this.hlodSkylineInstanced,
       this.lod1LandTerrainInstanced
     );
@@ -906,7 +951,7 @@ export class QuadtreeChunkStreamer {
     this.eventBus?.emit('chunk:unloaded', { chunkKey: entry.descriptor.key });
   }
 
-  /** Packs all active LOD0/LOD1/LOD2 palms, lamps, road stripes, instanced buildings, LOD1 land tiles, and HLOD skyline into 10 InstancedMesh draw calls. */
+  /** Packs all active LOD0/LOD1/LOD2 palms, lamps, road stripes, crosswalks, instanced buildings, LOD1 land tiles, and HLOD skyline into 11 InstancedMesh draw calls. */
   private rebuildInstancedBatches(): void {
     let palmCount = 0;
     let lampCount = 0;
@@ -914,6 +959,7 @@ export class QuadtreeChunkStreamer {
     let downtownCount = 0;
     let yellowCount = 0;
     let whiteCount = 0;
+    let crosswalkCount = 0;
     let hlodCount = 0;
     let lod1LandCount = 0;
 
@@ -974,6 +1020,16 @@ export class QuadtreeChunkStreamer {
         whiteCount++;
       }
 
+      for (const cw of bp.crosswalks) {
+        if (crosswalkCount >= 1024) break;
+        this.dummyMatrix.position.set(cw.x, cw.y, cw.z);
+        this.dummyMatrix.rotation.set(0, cw.rotY, 0);
+        this.dummyMatrix.scale.set(cw.scaleX, cw.scaleY, cw.scaleZ);
+        this.dummyMatrix.updateMatrix();
+        this.crosswalkInstanced.setMatrixAt(crosswalkCount, this.dummyMatrix.matrix);
+        crosswalkCount++;
+      }
+
       for (const p of bp.palms) {
         if (palmCount >= 512) break;
         this.dummyMatrix.position.set(p.x, p.y, p.z);
@@ -1027,6 +1083,7 @@ export class QuadtreeChunkStreamer {
     this.downtownTowerInstanced.count = downtownCount;
     this.yellowStripeInstanced.count = yellowCount;
     this.whiteDashInstanced.count = whiteCount;
+    this.crosswalkInstanced.count = crosswalkCount;
     this.hlodSkylineInstanced.count = hlodCount;
     this.lod1LandTerrainInstanced.count = lod1LandCount;
 
@@ -1038,6 +1095,7 @@ export class QuadtreeChunkStreamer {
     this.downtownTowerInstanced.instanceMatrix.needsUpdate = true;
     this.yellowStripeInstanced.instanceMatrix.needsUpdate = true;
     this.whiteDashInstanced.instanceMatrix.needsUpdate = true;
+    this.crosswalkInstanced.instanceMatrix.needsUpdate = true;
     this.hlodSkylineInstanced.instanceMatrix.needsUpdate = true;
     this.lod1LandTerrainInstanced.instanceMatrix.needsUpdate = true;
   }
@@ -1072,6 +1130,7 @@ export class QuadtreeChunkStreamer {
     this.downtownTowerInstanced.dispose();
     this.yellowStripeInstanced.dispose();
     this.whiteDashInstanced.dispose();
+    this.crosswalkInstanced.dispose();
     this.hlodSkylineInstanced.dispose();
     this.lod1LandTerrainInstanced.dispose();
     this.sharedTerrainMaterial.dispose();

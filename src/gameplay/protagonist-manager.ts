@@ -17,10 +17,24 @@ import type {
   ProtagonistProfile,
   Quat,
   Vec3,
+  VehicleClass,
   VehicleHandle,
   VehicleSpec,
   VehicleWheelConfig,
 } from '../core/contracts/index.js';
+
+interface RepairablePhysics {
+  repairVehicle(handle: VehicleHandle): void;
+}
+
+function hasRepairVehicle(
+  physics: IPhysicsSystem
+): physics is IPhysicsSystem & RepairablePhysics {
+  return (
+    'repairVehicle' in physics &&
+    typeof (physics as unknown as { repairVehicle?: unknown }).repairVehicle === 'function'
+  );
+}
 
 export interface ProtagonistManagerDeps {
   readonly ecsWorld: IECSWorld;
@@ -154,6 +168,95 @@ const JASON_VEHICLE_SPEC: VehicleSpec = {
   wheels: createWheelTuple(0.88, 1.44, 0.37),
 };
 
+const VEHICLE_SPEC_BY_CLASS: Readonly<Record<VehicleClass, VehicleSpec>> = {
+  supercar: {
+    vehicleClass: 'supercar',
+    massKg: 1320,
+    halfExtents: { x: 0.96, y: 0.34, z: 2.26 },
+    centerOfMassOffset: { x: 0, y: -0.24, z: -0.04 },
+    maxEngineForceN: 11800,
+    maxBrakeForceN: 9200,
+    maxSteerAngleRad: 0.58,
+    maxSpeedKmh: 270,
+    lateralGripFactor: 1.15,
+    driftGripFactor: 0.68,
+    gearCount: 6,
+    wheels: createWheelTuple(0.86, 1.4, 0.35),
+  },
+  muscle: JASON_VEHICLE_SPEC,
+  sports_classic: LUCIA_VEHICLE_SPEC,
+  sedan: {
+    vehicleClass: 'sedan',
+    massKg: 1480,
+    halfExtents: { x: 0.92, y: 0.38, z: 2.24 },
+    centerOfMassOffset: { x: 0, y: -0.18, z: 0 },
+    maxEngineForceN: 8400,
+    maxBrakeForceN: 7200,
+    maxSteerAngleRad: 0.52,
+    maxSpeedKmh: 195,
+    lateralGripFactor: 0.96,
+    driftGripFactor: 0.58,
+    gearCount: 5,
+    wheels: createWheelTuple(0.82, 1.36, 0.34),
+  },
+  suv: {
+    vehicleClass: 'suv',
+    massKg: 2150,
+    halfExtents: { x: 1.02, y: 0.46, z: 2.42 },
+    centerOfMassOffset: { x: 0, y: -0.14, z: 0 },
+    maxEngineForceN: 10200,
+    maxBrakeForceN: 8400,
+    maxSteerAngleRad: 0.48,
+    maxSpeedKmh: 185,
+    lateralGripFactor: 0.9,
+    driftGripFactor: 0.5,
+    gearCount: 5,
+    wheels: createWheelTuple(0.88, 1.46, 0.4),
+  },
+  police_cruiser: {
+    vehicleClass: 'police_cruiser',
+    massKg: 1680,
+    halfExtents: { x: 0.96, y: 0.4, z: 2.34 },
+    centerOfMassOffset: { x: 0, y: -0.2, z: 0 },
+    maxEngineForceN: 10600,
+    maxBrakeForceN: 8600,
+    maxSteerAngleRad: 0.56,
+    maxSpeedKmh: 230,
+    lateralGripFactor: 1.04,
+    driftGripFactor: 0.62,
+    gearCount: 5,
+    wheels: createWheelTuple(0.86, 1.42, 0.36),
+  },
+  police_interceptor: {
+    vehicleClass: 'police_interceptor',
+    massKg: 1560,
+    halfExtents: { x: 0.96, y: 0.38, z: 2.3 },
+    centerOfMassOffset: { x: 0, y: -0.22, z: -0.02 },
+    maxEngineForceN: 11500,
+    maxBrakeForceN: 9000,
+    maxSteerAngleRad: 0.58,
+    maxSpeedKmh: 255,
+    lateralGripFactor: 1.1,
+    driftGripFactor: 0.65,
+    gearCount: 6,
+    wheels: createWheelTuple(0.86, 1.4, 0.36),
+  },
+  helicopter: {
+    vehicleClass: 'helicopter',
+    massKg: 2400,
+    halfExtents: { x: 1.15, y: 0.65, z: 3.1 },
+    centerOfMassOffset: { x: 0, y: -0.2, z: 0 },
+    maxEngineForceN: 9000,
+    maxBrakeForceN: 7000,
+    maxSteerAngleRad: 0.45,
+    maxSpeedKmh: 210,
+    lateralGripFactor: 0.9,
+    driftGripFactor: 0.55,
+    gearCount: 4,
+    wheels: createWheelTuple(0.95, 1.6, 0.34),
+  },
+};
+
 function distanceSq(a: Vec3, b: Vec3): number {
   const dx = a.x - b.x;
   const dy = a.y - b.y;
@@ -166,6 +269,7 @@ export class ProtagonistManager {
   private readonly lucia: ProtagonistRuntimeState;
   private readonly jason: ProtagonistRuntimeState;
   private readonly extraVehicles = new Map<EntityId, VehicleHandle>();
+  private readonly spawnedStolenVehicles = new Map<EntityId, VehicleHandle>();
 
   private _activeId: ProtagonistId = 'lucia';
   private _isSwitching = false;
@@ -385,6 +489,18 @@ export class ProtagonistManager {
     s.cash = Math.max(0, s.cash + amount);
   }
 
+  public spendCash(amount: number, id: ProtagonistId = this._activeId): boolean {
+    if (amount < 0) {
+      return false;
+    }
+    const s = this.getMutableState(id);
+    if (s.cash < amount) {
+      return false;
+    }
+    s.cash -= amount;
+    return true;
+  }
+
   public applyDamage(amount: number, id: ProtagonistId = this._activeId): void {
     if (amount <= 0) {
       return;
@@ -565,6 +681,96 @@ export class ProtagonistManager {
     return true;
   }
 
+  public async stealAndEnterVehicle(
+    vehicleClass: VehicleClass,
+    position: Vec3,
+    headingRad: number
+  ): Promise<{ readonly entityId: EntityId; readonly handle: VehicleHandle } | null> {
+    const active = this.getMutableState(this._activeId);
+    const spec = VEHICLE_SPEC_BY_CLASS[vehicleClass];
+    const half = headingRad * 0.5;
+    const spawnRot: Quat = { x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) };
+    const spawnPos: Vec3 = {
+      x: position.x,
+      y: position.y <= 2.3 ? position.y + 0.72 : position.y + 0.4,
+      z: position.z,
+    };
+
+    const entityId = this.deps.ecsWorld.createEntity(
+      ComponentFlags.TRANSFORM | ComponentFlags.RIGID_BODY | ComponentFlags.VEHICLE
+    );
+
+    let handle: VehicleHandle;
+    try {
+      handle = await this.deps.physics.createVehicle(entityId, spec, spawnPos, spawnRot);
+    } catch {
+      this.deps.ecsWorld.destroyEntity(entityId);
+      return null;
+    }
+
+    this.deps.ecsWorld.setTransform(entityId, spawnPos, spawnRot);
+    this.extraVehicles.set(entityId, handle);
+    this.spawnedStolenVehicles.set(entityId, handle);
+
+    if (active.activeVehicleHandle !== null && active.activeVehicleEntityId !== null) {
+      if (active.characterHandle !== null) {
+        this.deps.physics.dismountCharacterFromVehicle(active.characterHandle);
+      }
+      this.deps.eventBus.emit('vehicle:exited', {
+        protagonist: this._activeId,
+        vehicleEntity: active.activeVehicleEntityId,
+        vehicleHandle: active.activeVehicleHandle,
+      });
+    }
+
+    if (active.characterHandle !== null) {
+      this.deps.physics.mountCharacterInVehicle(active.characterHandle, handle, 0);
+    }
+
+    active.activeVehicleEntityId = entityId;
+    active.activeVehicleHandle = handle;
+    active.position = { ...spawnPos };
+    active.rotation = { ...spawnRot };
+
+    this.deps.renderEngine.setCameraState({ mode: 'vehicle_chase' });
+    this.deps.ai.syncPlayerContext(active.entityId, active.position, active.velocity, true);
+    this.deps.eventBus.emit('vehicle:entered', {
+      protagonist: this._activeId,
+      vehicleEntity: entityId,
+      vehicleHandle: handle,
+      seatIndex: 0,
+    });
+    this.deps.ai.reportCrime('vehicle_theft', spawnPos, active.entityId);
+    this.deps.eventBus.emit('crime:reported', {
+      offenderEntity: active.entityId,
+      crimeCode: 'vehicle_theft',
+      position: { ...spawnPos },
+      severity: 2,
+    });
+
+    return { entityId, handle };
+  }
+
+  public payAndSprayVehicle(cost = 250): boolean {
+    if (cost < 0) {
+      return false;
+    }
+    const active = this.getMutableState(this._activeId);
+    const targetHandle = active.activeVehicleHandle ?? active.personalVehicleHandle;
+    if (targetHandle === null) {
+      return false;
+    }
+    if (!this.spendCash(cost, this._activeId)) {
+      return false;
+    }
+
+    this.deps.ai.clearWantedLevel();
+    if (hasRepairVehicle(this.deps.physics)) {
+      this.deps.physics.repairVehicle(targetHandle);
+    }
+    return true;
+  }
+
   private collectVehicleCandidate(
     owner: ProtagonistRuntimeState,
     out: Array<{ entityId: EntityId; handle: VehicleHandle; position: Vec3 }>
@@ -704,6 +910,11 @@ export class ProtagonistManager {
       }
       this.deps.ecsWorld.destroyEntity(state.entityId);
     }
+    for (const [entityId, handle] of this.spawnedStolenVehicles.entries()) {
+      this.deps.physics.destroyVehicle(handle);
+      this.deps.ecsWorld.destroyEntity(entityId);
+    }
+    this.spawnedStolenVehicles.clear();
     this.extraVehicles.clear();
     this._initialized = false;
   }

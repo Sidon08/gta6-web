@@ -26,6 +26,7 @@ import type {
 } from '../core/contracts/index.js';
 import { AssetRegistry } from './asset-registry.js';
 import { SeamlessInteriorManager } from './interiors.js';
+import { ViceLandmarksAndCoast } from './landmarks.js';
 import {
   ProceduralBuildingFactory,
   SHARED_WIND_UNIFORMS,
@@ -79,6 +80,7 @@ export class WorldSystem implements IWorldSystem {
 
   private readonly quadtree: QuadtreeChunkStreamer;
   private readonly interiors: SeamlessInteriorManager;
+  private readonly landmarks: ViceLandmarksAndCoast;
   private readonly dynamicPropsGroup = new THREE.Group();
   private readonly dynamicPropMeshes = new Map<EntityId, THREE.Object3D>();
 
@@ -99,10 +101,16 @@ export class WorldSystem implements IWorldSystem {
     this.assetRegistry = deps.assetRegistry ?? new AssetRegistry();
     this.quadtree = new QuadtreeChunkStreamer(this.palette, this.eventBus, this.physics);
     this.interiors = new SeamlessInteriorManager(this.palette, this.eventBus);
+    this.landmarks = new ViceLandmarksAndCoast(this.palette);
 
     this.rootGroup.name = 'vice_city_world_root';
     this.dynamicPropsGroup.name = 'vice_dynamic_props';
-    this.rootGroup.add(this.quadtree.rootGroup, this.interiors.rootGroup, this.dynamicPropsGroup);
+    this.rootGroup.add(
+      this.quadtree.rootGroup,
+      this.interiors.rootGroup,
+      this.landmarks.rootGroup,
+      this.dynamicPropsGroup
+    );
 
     if (this.targetScene) {
       this.targetScene.add(this.rootGroup);
@@ -149,7 +157,10 @@ export class WorldSystem implements IWorldSystem {
       }
     }
 
-    // 4. Initial chunk streaming around Vice Strip / Ocean Drive
+    // 4. Register Stunt Jump wedge colliders & initial chunk streaming around Vice Strip / Ocean Drive
+    if (this.physics) {
+      this.landmarks.registerStuntJumpColliders(this.physics);
+    }
     this.updateStreamingAnchor(this.initialAnchor, { x: 0, y: 1 });
   }
 
@@ -263,6 +274,7 @@ export class WorldSystem implements IWorldSystem {
     if (this.isDisposed) return;
     SHARED_WIND_UNIFORMS.uWindTime.value += frameDt;
     this.interiors.update(frameDt);
+    this.landmarks.update(frameDt);
   }
 
   syncTrafficLights(getPhaseAt: (x: number, z: number) => 'green' | 'yellow' | 'red'): void {
@@ -361,6 +373,7 @@ export class WorldSystem implements IWorldSystem {
     this.chunkWorker = null;
     this.quadtree.dispose();
     this.interiors.dispose();
+    this.landmarks.dispose();
     this.palette.dispose();
     this.dynamicPropsGroup.clear();
     this.dynamicPropMeshes.clear();

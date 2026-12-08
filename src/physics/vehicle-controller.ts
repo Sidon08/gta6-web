@@ -80,6 +80,7 @@ export class RaycastVehicleController {
   private currentGear = 1;
   private currentRpm = 900;
   private isDrifting = false;
+  private boostActive = false;
   private pitchTransfer = 0;
   private rollTransfer = 0;
 
@@ -235,6 +236,22 @@ export class RaycastVehicleController {
       headlightsOn: input.headlightsOn,
       sirenOn: input.sirenOn,
     };
+  }
+
+  setBoost(active: boolean): void {
+    this.boostActive = active;
+  }
+
+  repair(): void {
+    this.chassisHealth = 100;
+    this.engineHealth = 100;
+    this.headlightLeftBroken = false;
+    this.headlightRightBroken = false;
+    this.detachedParts.length = 0;
+    for (const tracker of this.partTrackers.values()) {
+      tracker.accumulatedImpulse = 0;
+      tracker.detached = false;
+    }
   }
 
   getPosition(): Vec3 {
@@ -399,7 +416,9 @@ export class RaycastVehicleController {
     this.currentSteerAngleRad = lerp(this.currentSteerAngleRad, targetSteer, clamp(dt * 10, 0, 1));
 
     // Transmission & RPM curve
-    this.updateTransmission(dt, forwardSpeedMs);
+    const boostForceScale = this.boostActive ? 1.65 : 1.0;
+    const boostSpeedScale = this.boostActive ? 1.28 : 1.0;
+    this.updateTransmission(dt, forwardSpeedMs, boostSpeedScale);
 
     // Grip & Drift modulation (roadWetness + handbrake)
     const surfaceGripScale = 1 - 0.42 * wetness;
@@ -415,7 +434,7 @@ export class RaycastVehicleController {
 
     // Drive & Brake forces
     const healthScale = this.engineHealth > 5 ? lerp(0.35, 1, this.engineHealth / 100) : 0;
-    const maxSpeedMs = this.spec.maxSpeedKmh / 3.6;
+    const maxSpeedMs = (this.spec.maxSpeedKmh * boostSpeedScale) / 3.6;
     const gearRatios = this.spec.gearCount >= 6 ? GEAR_RATIOS_6 : GEAR_RATIOS_5;
     const gearRatio =
       this.currentGear >= 1
@@ -425,10 +444,18 @@ export class RaycastVehicleController {
     let engineForce = 0;
     let brakeForce = 0;
 
-    if (this.input.throttle > 0.01) {
+    const effectiveThrottle = this.boostActive
+      ? Math.max(this.input.throttle, 0.85)
+      : this.input.throttle;
+    if (effectiveThrottle > 0.01) {
       if (forwardSpeedMs < maxSpeedMs) {
         const torqueFactor = clamp(gearRatio / 2.2, 0.72, 1.45);
-        engineForce = this.input.throttle * this.spec.maxEngineForceN * torqueFactor * healthScale;
+        engineForce =
+          effectiveThrottle *
+          this.spec.maxEngineForceN *
+          torqueFactor *
+          healthScale *
+          boostForceScale;
       }
     }
 
@@ -484,9 +511,9 @@ export class RaycastVehicleController {
     this.syncWheelSAB(dt, forwardSpeedMs, sabBuffers);
   }
 
-  private updateTransmission(dt: number, forwardSpeedMs: number): void {
+  private updateTransmission(dt: number, forwardSpeedMs: number, boostSpeedScale = 1.0): void {
     const absSpeedMs = Math.abs(forwardSpeedMs);
-    const maxSpeedMs = Math.max(this.spec.maxSpeedKmh / 3.6, 20);
+    const maxSpeedMs = Math.max((this.spec.maxSpeedKmh * boostSpeedScale) / 3.6, 20);
     const gearCount = clamp(this.spec.gearCount, 5, 6);
 
     if (forwardSpeedMs < -0.8 && this.input.brake > 0.1) {

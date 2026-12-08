@@ -12,6 +12,7 @@ import type {
   VehiclePartId,
   WeaponId,
 } from '../core/contracts/index.js';
+import { mergeSimpleBufferGeometries } from './procedural-buildings.js';
 import { createSeededRng } from './procedural-textures.js';
 
 export type CharacterArchetype = ProtagonistId | 'pedestrian' | 'police_officer';
@@ -27,7 +28,54 @@ const VEHICLE_BODY_COLORS: Record<VehicleClass, number> = {
   helicopter: 0x1a2639,
 };
 
-/** Builds a detailed procedural Three.js vehicle mesh with cabin glass, wheels, headlights/taillights, and police lightbar. */
+/** Builds a beveled ExtrudeGeometry side-profile body shell oriented with +Z forward. */
+function createExtrudedBodyShell(
+  vehicleClass: VehicleClass,
+  bodyWidth: number,
+  bodyHeight: number,
+  bodyLen: number
+): THREE.BufferGeometry {
+  const halfL = bodyLen * 0.47;
+  const baseH = 0.28;
+  const beltH = baseH + bodyHeight * 0.72;
+  const noseH =
+    vehicleClass === 'supercar' || vehicleClass === 'sports_classic' ? beltH - 0.14 : beltH - 0.04;
+  const tailH = vehicleClass === 'suv' ? beltH + 0.48 : beltH + 0.04;
+  const roofH =
+    vehicleClass === 'suv'
+      ? beltH + 0.58
+      : vehicleClass === 'supercar'
+        ? beltH + 0.36
+        : beltH + 0.46;
+
+  // Profile drawn in (z_forward, y_up) — after rotateY(-PI/2), X becomes +Z forward
+  const shape = new THREE.Shape();
+  shape.moveTo(-halfL, baseH);
+  shape.lineTo(halfL, baseH);
+  shape.lineTo(halfL, noseH);
+  shape.lineTo(halfL * 0.46, beltH);
+  shape.lineTo(halfL * 0.14, roofH);
+  shape.lineTo(-halfL * 0.48, roofH);
+  shape.lineTo(-halfL * 0.88, tailH);
+  shape.lineTo(-halfL, beltH * 0.92);
+  shape.closePath();
+
+  const depth = bodyWidth * 0.84;
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: 0.07,
+    bevelSize: 0.055,
+    bevelSegments: 2,
+    curveSegments: 4,
+  });
+  geo.translate(0, 0, -depth * 0.5);
+  geo.rotateY(-Math.PI * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a detailed procedural Three.js vehicle mesh with beveled ExtrudeGeometry body, 5-spoke wheels, headlights/taillights, and detachable parts. */
 export function createProceduralVehicleMesh(
   vehicleClass: VehicleClass,
   seed = 1
@@ -60,6 +108,8 @@ export function createProceduralVehicleMesh(
     metalness: 0.42,
     emissive: new THREE.Color(color).multiplyScalar(0.12),
   });
+  group.userData.paintMaterial = paintMat;
+
   const trimMat = new THREE.MeshStandardMaterial({
     color: 0x181a1e,
     roughness: 0.65,
@@ -79,15 +129,15 @@ export function createProceduralVehicleMesh(
     metalness: 0.94,
   });
 
-  // Lower sculpted chassis tub
-  const chassis = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.96, bodyHeight * 0.86, bodyLen * 0.94),
+  // Beveled ExtrudeGeometry aerodynamic chassis shell
+  const bodyShell = new THREE.Mesh(
+    createExtrudedBodyShell(vehicleClass, bodyWidth, bodyHeight, bodyLen),
     paintMat
   );
-  chassis.position.y = 0.62;
-  chassis.castShadow = true;
-  chassis.receiveShadow = true;
-  group.add(chassis);
+  bodyShell.name = 'body_shell';
+  bodyShell.castShadow = true;
+  bodyShell.receiveShadow = true;
+  group.add(bodyShell);
 
   // Subtle Vice City neon underglow strip on sports/supercars
   if (isSupercar || isMuscle) {
@@ -105,23 +155,23 @@ export function createProceduralVehicleMesh(
 
   // Tapered front hood (detachable 'hood')
   const hood = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.88, bodyHeight * 0.26, bodyLen * 0.34),
+    new THREE.BoxGeometry(bodyWidth * 0.84, bodyHeight * 0.16, bodyLen * 0.32),
     paintMat
   );
   hood.name = 'hood';
-  hood.position.set(0, 0.62 + bodyHeight * 0.42, bodyLen * 0.28);
-  hood.rotation.x = 0.09;
+  hood.position.set(0, 0.64 + bodyHeight * 0.42, bodyLen * 0.28);
+  hood.rotation.x = 0.08;
   hood.castShadow = true;
   group.add(hood);
 
   // Rear deck / trunk (detachable 'trunk')
   const trunk = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.9, bodyHeight * 0.24, bodyLen * 0.24),
+    new THREE.BoxGeometry(bodyWidth * 0.84, bodyHeight * 0.16, bodyLen * 0.22),
     paintMat
   );
   trunk.name = 'trunk';
-  trunk.position.set(0, 0.62 + bodyHeight * 0.42, -bodyLen * 0.34);
-  trunk.rotation.x = -0.04;
+  trunk.position.set(0, 0.64 + bodyHeight * 0.42, -bodyLen * 0.34);
+  trunk.rotation.x = -0.05;
   group.add(trunk);
 
   // Left & Right front doors (detachable 'door_fl', 'door_fr')
@@ -129,77 +179,82 @@ export function createProceduralVehicleMesh(
     ? new THREE.MeshStandardMaterial({ color: 0xf4f6f9, roughness: 0.24, metalness: 0.35 })
     : paintMat;
   const doorFl = new THREE.Mesh(
-    new THREE.BoxGeometry(0.08, bodyHeight * 0.78, bodyLen * 0.36),
+    new THREE.BoxGeometry(0.08, bodyHeight * 0.72, bodyLen * 0.36),
     doorColor
   );
   doorFl.name = 'door_fl';
-  doorFl.position.set(-bodyWidth * 0.49, 0.64, 0.02);
+  doorFl.position.set(-bodyWidth * 0.48, 0.64, 0.02);
   group.add(doorFl);
 
   const doorFr = new THREE.Mesh(
-    new THREE.BoxGeometry(0.08, bodyHeight * 0.78, bodyLen * 0.36),
+    new THREE.BoxGeometry(0.08, bodyHeight * 0.72, bodyLen * 0.36),
     doorColor
   );
   doorFr.name = 'door_fr';
-  doorFr.position.set(bodyWidth * 0.49, 0.64, 0.02);
+  doorFr.position.set(bodyWidth * 0.48, 0.64, 0.02);
   group.add(doorFr);
 
-  // Flared wheel arches
-  const archGeo = new THREE.BoxGeometry(0.14, 0.26, 0.88);
+  // Merged wheel arches + side mirrors + rear wing pylons
+  const trimParts: THREE.BufferGeometry[] = [];
   for (const ax of [-bodyWidth * 0.48, bodyWidth * 0.48]) {
     for (const az of [bodyLen * 0.32, -bodyLen * 0.32]) {
-      const arch = new THREE.Mesh(archGeo, trimMat);
-      arch.position.set(ax, 0.62, az);
-      group.add(arch);
+      const arch = new THREE.BoxGeometry(0.14, 0.24, 0.86);
+      arch.translate(ax, 0.6, az);
+      trimParts.push(arch);
+    }
+    const mirror = new THREE.BoxGeometry(0.14, 0.08, 0.12);
+    mirror.translate(ax * 1.08, 0.76 + bodyHeight * 0.45, bodyLen * 0.12);
+    trimParts.push(mirror);
+  }
+  if (isSupercar) {
+    for (const px of [-bodyWidth * 0.28, bodyWidth * 0.28]) {
+      const pylon = new THREE.BoxGeometry(0.06, 0.22, 0.16);
+      pylon.translate(px, 0.66 + bodyHeight * 0.5 + 0.1, -bodyLen * 0.44);
+      trimParts.push(pylon);
     }
   }
+  const mergedTrim = new THREE.Mesh(mergeSimpleBufferGeometries(trimParts), trimMat);
+  for (const g of trimParts) g.dispose();
+  group.add(mergedTrim);
 
-  // Cabin greenhouse + sloped windshield ('windshield')
-  const cabinLen = isSuv ? bodyLen * 0.56 : bodyLen * 0.42;
-  const cabinHeight = isSuv ? 0.64 : 0.46;
-  const cabinY = 0.64 + bodyHeight * 0.45 + cabinHeight * 0.42;
+  // Sloped cabin glass + windshield ('windshield')
+  const cabinLen = isSuv ? bodyLen * 0.54 : bodyLen * 0.4;
+  const cabinHeight = isSuv ? 0.56 : 0.4;
+  const cabinY = 0.66 + bodyHeight * 0.45 + cabinHeight * 0.36;
 
   const cabin = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.8, cabinHeight, cabinLen * 0.76),
+    new THREE.BoxGeometry(bodyWidth * 0.82, cabinHeight, cabinLen * 0.72),
     glassMat
   );
   cabin.position.set(0, cabinY, -0.22);
-  cabin.castShadow = true;
   group.add(cabin);
 
   const windshield = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.78, cabinHeight * 1.08, 0.08),
+    new THREE.BoxGeometry(bodyWidth * 0.78, cabinHeight * 1.12, 0.08),
     glassMat
   );
   windshield.name = 'windshield';
   windshield.position.set(0, cabinY - 0.02, -0.22 + cabinLen * 0.42);
-  windshield.rotation.x = -0.58;
+  windshield.rotation.x = -0.62;
   group.add(windshield);
 
-  // Roof cap
-  const roof = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.78, 0.08, cabinLen * 0.72),
-    paintMat
-  );
-  roof.position.set(0, cabinY + cabinHeight * 0.52, -0.24);
-  group.add(roof);
-
-  // Muscle blower / Supercar rear wing
+  // Muscle blower / Rear window louvers / Supercar rear wing
   if (isMuscle) {
-    const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.65), chromeMat);
+    const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.2, 0.65), chromeMat);
     scoop.position.set(0, 0.64 + bodyHeight * 0.52 + 0.08, bodyLen * 0.26);
     group.add(scoop);
+
+    const louver = new THREE.Mesh(new THREE.BoxGeometry(bodyWidth * 0.72, 0.06, 0.68), trimMat);
+    louver.position.set(0, cabinY + 0.12, -bodyLen * 0.28);
+    louver.rotation.x = 0.32;
+    group.add(louver);
   } else if (isSupercar) {
-    const wingPylonL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.22, 0.16), trimMat);
-    wingPylonL.position.set(-bodyWidth * 0.28, 0.64 + bodyHeight * 0.5 + 0.1, -bodyLen * 0.44);
-    const wingPylonR = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.22, 0.16), trimMat);
-    wingPylonR.position.set(bodyWidth * 0.28, 0.64 + bodyHeight * 0.5 + 0.1, -bodyLen * 0.44);
     const spoiler = new THREE.Mesh(new THREE.BoxGeometry(bodyWidth * 0.94, 0.07, 0.34), paintMat);
-    spoiler.position.set(0, 0.64 + bodyHeight * 0.5 + 0.22, -bodyLen * 0.45);
-    group.add(wingPylonL, wingPylonR, spoiler);
+    spoiler.position.set(0, 0.66 + bodyHeight * 0.5 + 0.22, -bodyLen * 0.45);
+    group.add(spoiler);
   }
 
-  // Front & rear detachable bumpers ('bumper_front', 'bumper_rear') + dual chrome exhausts
+  // Front & rear detachable bumpers ('bumper_front', 'bumper_rear') + merged dual chrome exhausts
   const bumperGeo = new THREE.BoxGeometry(bodyWidth + 0.06, 0.22, 0.22);
   const frontBumper = new THREE.Mesh(bumperGeo, trimMat);
   frontBumper.name = 'bumper_front';
@@ -211,13 +266,16 @@ export function createProceduralVehicleMesh(
   rearBumper.position.set(0, 0.4, -bodyLen * 0.5);
   group.add(rearBumper);
 
-  const exhaustGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.18, 8);
-  exhaustGeo.rotateX(Math.PI * 0.5);
+  const exhaustParts: THREE.BufferGeometry[] = [];
   for (const ex of [-bodyWidth * 0.26, bodyWidth * 0.26]) {
-    const pipe = new THREE.Mesh(exhaustGeo, chromeMat);
-    pipe.position.set(ex, 0.32, -bodyLen * 0.52);
-    group.add(pipe);
+    const pipe = new THREE.CylinderGeometry(0.055, 0.055, 0.18, 8);
+    pipe.rotateX(Math.PI * 0.5);
+    pipe.translate(ex, 0.32, -bodyLen * 0.52);
+    exhaustParts.push(pipe);
   }
+  const exhaustMesh = new THREE.Mesh(mergeSimpleBufferGeometries(exhaustParts), chromeMat);
+  for (const g of exhaustParts) g.dispose();
+  group.add(exhaustMesh);
 
   // Separate left/right headlights ('headlight_l', 'headlight_r') + full-width taillight bar ('taillights')
   const hlLeft = new THREE.Mesh(
@@ -225,7 +283,7 @@ export function createProceduralVehicleMesh(
     new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 2.5 })
   );
   hlLeft.name = 'headlight_l';
-  hlLeft.position.set(-bodyWidth * 0.33, 0.66, bodyLen * 0.49);
+  hlLeft.position.set(-bodyWidth * 0.33, 0.64, bodyLen * 0.49);
   group.add(hlLeft);
 
   const hlRight = new THREE.Mesh(
@@ -233,7 +291,7 @@ export function createProceduralVehicleMesh(
     new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 2.5 })
   );
   hlRight.name = 'headlight_r';
-  hlRight.position.set(bodyWidth * 0.33, 0.66, bodyLen * 0.49);
+  hlRight.position.set(bodyWidth * 0.33, 0.64, bodyLen * 0.49);
   group.add(hlRight);
 
   const taillights = new THREE.Mesh(
@@ -241,18 +299,18 @@ export function createProceduralVehicleMesh(
     new THREE.MeshStandardMaterial({ color: 0xff1122, emissive: 0xff1122, emissiveIntensity: 1.8 })
   );
   taillights.name = 'taillights';
-  taillights.position.set(0, 0.68, -bodyLen * 0.49);
+  taillights.position.set(0, 0.66, -bodyLen * 0.49);
   group.add(taillights);
 
   // Police roof lightbar (Red / Blue)
   if (isPolice) {
-    const barY = 0.65 + bodyHeight * 0.5 + cabinHeight + 0.06;
+    const barY = cabinY + cabinHeight * 0.56;
     const redPod = new THREE.Mesh(
       new THREE.BoxGeometry(0.55, 0.14, 0.24),
       new THREE.MeshStandardMaterial({ color: 0xff1133, emissive: 0xff1133, emissiveIntensity: 2.8 })
     );
     redPod.name = 'siren_red';
-    redPod.position.set(-0.32, barY, -0.1);
+    redPod.position.set(-0.32, barY, -0.15);
     group.add(redPod);
 
     const bluePod = new THREE.Mesh(
@@ -260,17 +318,27 @@ export function createProceduralVehicleMesh(
       new THREE.MeshStandardMaterial({ color: 0x0088ff, emissive: 0x0088ff, emissiveIntensity: 2.8 })
     );
     bluePod.name = 'siren_blue';
-    bluePod.position.set(0.32, barY, -0.1);
+    bluePod.position.set(0.32, barY, -0.15);
     group.add(bluePod);
   }
 
-  // 4 Distinct Wheel Groups (wheel_0..wheel_3) for runtime spin animation
+  // 4 Distinct 5-Spoke Alloy Wheel Groups (wheel_0..wheel_3) for runtime spin animation
   const wheelRadius = isSuv ? 0.42 : 0.36;
-  const wheelGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.28, 12);
+  const wheelGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.28, 14);
   wheelGeo.rotateZ(Math.PI * 0.5);
-  const rimGeo = new THREE.CylinderGeometry(wheelRadius * 0.56, wheelRadius * 0.56, 0.3, 8);
-  rimGeo.rotateZ(Math.PI * 0.5);
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0xd0d8e0, roughness: 0.2, metalness: 0.9 });
+
+  const rimParts: THREE.BufferGeometry[] = [];
+  const hubGeo = new THREE.CylinderGeometry(wheelRadius * 0.56, wheelRadius * 0.56, 0.29, 10);
+  hubGeo.rotateZ(Math.PI * 0.5);
+  rimParts.push(hubGeo);
+  for (let s = 0; s < 5; s++) {
+    const ang = (s / 5) * Math.PI * 2;
+    const spoke = new THREE.BoxGeometry(0.32, wheelRadius * 0.92, 0.055);
+    spoke.rotateX(ang);
+    rimParts.push(spoke);
+  }
+  const alloyGeo = mergeSimpleBufferGeometries(rimParts);
+  for (const g of rimParts) g.dispose();
 
   const wheelOffsets: readonly [number, number][] = [
     [-bodyWidth * 0.48, bodyLen * 0.32],
@@ -290,7 +358,7 @@ export function createProceduralVehicleMesh(
     tire.castShadow = true;
     wheelGroup.add(tire);
 
-    const rim = new THREE.Mesh(rimGeo, rimMat);
+    const rim = new THREE.Mesh(alloyGeo, chromeMat);
     wheelGroup.add(rim);
 
     group.add(wheelGroup);
@@ -457,7 +525,7 @@ export function createProceduralWeaponMesh(weaponId: WeaponId): THREE.Group {
   return group;
 }
 
-/** Builds an articulated procedural Vice City character mesh (Lucia, Jason, Pedestrians, Police). */
+/** Builds an articulated smooth-capsule Vice City character mesh (Lucia, Jason, Pedestrians, Police). */
 export function createProceduralCharacterMesh(
   archetype: CharacterArchetype,
   seed = 1
@@ -486,8 +554,12 @@ export function createProceduralCharacterMesh(
 
   const shirtMat = new THREE.MeshStandardMaterial({
     color: shirtHex,
-    roughness: 0.62,
+    roughness: 0.58,
     emissive: new THREE.Color(shirtHex).multiplyScalar(0.08),
+  });
+  const jacketMat = new THREE.MeshStandardMaterial({
+    color: archetype === 'jason' ? 0x1d2636 : archetype === 'lucia' ? 0x291a2e : 0x242a34,
+    roughness: 0.66,
   });
   const pantsMat = new THREE.MeshStandardMaterial({ color: pantsHex, roughness: 0.78 });
   const shoeMat = new THREE.MeshStandardMaterial({ color: 0xf0f4f8, roughness: 0.55 });
@@ -497,7 +569,7 @@ export function createProceduralCharacterMesh(
     roughness: 0.78,
   });
 
-  // Articulated Legs pivoted at hip (y = 0.82)
+  // Smooth Capsule Legs pivoted at hip (y = 0.82)
   const legSpecs: readonly [string, number][] = [
     ['leg_l', -0.11],
     ['leg_r', 0.11],
@@ -507,48 +579,68 @@ export function createProceduralCharacterMesh(
     legPivot.name = legName;
     legPivot.position.set(lx, 0.82, 0);
 
-    const legMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.72, 0.18), pantsMat);
+    const legMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.078, 0.52, 4, 8), pantsMat);
     legMesh.position.y = -0.36;
     legMesh.castShadow = true;
     legPivot.add(legMesh);
 
-    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.1, 0.24), shoeMat);
-    shoe.position.set(0, -0.77, 0.03);
+    const shoe = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.1, 4, 8), shoeMat);
+    shoe.rotation.x = Math.PI * 0.5;
+    shoe.position.set(0, -0.76, 0.04);
     legPivot.add(shoe);
 
     group.add(legPivot);
   }
 
-  // Torso & Collar
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.24), shirtMat);
+  // Smooth Capsule Torso + Jacket Collar Accent
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.3, 4, 10), shirtMat);
+  torso.scale.set(1.08, 1.0, 0.72);
   torso.position.set(0, 1.1, 0);
   torso.castShadow = true;
   group.add(torso);
 
-  // Articulated Arms pivoted at shoulder (y = 1.34)
+  if (archetype === 'jason' || archetype === 'lucia') {
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.032, 6, 12), jacketMat);
+    collar.rotation.x = Math.PI * 0.5;
+    collar.position.set(0, 1.36, 0);
+    group.add(collar);
+  }
+
+  // Smooth Capsule Arms pivoted at shoulder (y = 1.34) + weapon_mount on arm_r
   const armSpecs: readonly [string, number][] = [
-    ['arm_l', -0.28],
-    ['arm_r', 0.28],
+    ['arm_l', -0.26],
+    ['arm_r', 0.26],
   ];
   for (const [armName, ax] of armSpecs) {
     const armPivot = new THREE.Group();
     armPivot.name = armName;
     armPivot.position.set(ax, 1.34, 0);
 
-    const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.18, 0.16), shirtMat);
-    sleeve.position.y = -0.09;
+    const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.1, 4, 8), shirtMat);
+    sleeve.position.y = -0.1;
     armPivot.add(sleeve);
 
-    const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.36, 0.12), skinMat);
-    forearm.position.y = -0.34;
+    const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.28, 4, 8), skinMat);
+    forearm.position.y = -0.32;
     forearm.castShadow = true;
     armPivot.add(forearm);
+
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 6), skinMat);
+    hand.position.y = -0.5;
+    armPivot.add(hand);
+
+    if (armName === 'arm_r') {
+      const weaponMount = new THREE.Group();
+      weaponMount.name = 'weapon_mount';
+      weaponMount.position.set(0, -0.5, 0.08);
+      armPivot.add(weaponMount);
+    }
 
     group.add(armPivot);
   }
 
-  // Head & hair/cap + Vice City sunglasses accent
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), skinMat);
+  // Smooth Head & sculpted hair / ponytail / police cap + Vice City aviator sunglasses
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.142, 12, 10), skinMat);
   head.position.set(0, 1.54, 0);
   head.castShadow = true;
   group.add(head);
@@ -558,12 +650,19 @@ export function createProceduralCharacterMesh(
     cap.position.set(0, 1.65, 0);
     group.add(cap);
   } else {
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), hairMat);
+    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.152, 12, 10), hairMat);
     hair.position.set(0, 1.58, -0.02);
     group.add(hair);
 
+    if (archetype === 'lucia') {
+      const ponytail = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.18, 4, 8), hairMat);
+      ponytail.position.set(0, 1.48, -0.16);
+      ponytail.rotation.x = 0.45;
+      group.add(ponytail);
+    }
+
     const glasses = new THREE.Mesh(
-      new THREE.BoxGeometry(0.2, 0.05, 0.06),
+      new THREE.BoxGeometry(0.21, 0.05, 0.06),
       new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.12, metalness: 0.9 })
     );
     glasses.position.set(0, 1.55, 0.12);
@@ -571,6 +670,28 @@ export function createProceduralCharacterMesh(
   }
 
   return group;
+}
+
+const WEAPON_PROTOTYPE_CACHE = new Map<WeaponId, THREE.Group>();
+
+/** Attaches a procedural 3D weapon mesh to a character's `weapon_mount` node (or clears when unarmed). */
+export function attachWeaponToCharacter(charMesh: THREE.Object3D, weaponId: WeaponId): void {
+  const mount = charMesh.getObjectByName('weapon_mount');
+  if (!mount) return;
+  if (mount.userData.equippedWeaponId === weaponId) return;
+
+  mount.clear();
+  mount.userData.equippedWeaponId = weaponId;
+  if (weaponId === 'unarmed') return;
+
+  let proto = WEAPON_PROTOTYPE_CACHE.get(weaponId);
+  if (!proto) {
+    proto = createProceduralWeaponMesh(weaponId);
+    WEAPON_PROTOTYPE_CACHE.set(weaponId, proto);
+  }
+  const clone = proto.clone();
+  clone.rotation.x = Math.PI * 0.35;
+  mount.add(clone);
 }
 
 /**
@@ -648,6 +769,28 @@ export function applyVehicleDamageVisuals(
   ) {
     taillights.material.emissiveIntensity = isBraking ? 4.2 : 1.6;
   }
+}
+
+/** Resprays a procedural vehicle's metallic body paint color in-place (used by Pay'n'Spray). */
+export function setVehiclePaintColor(mesh: THREE.Object3D, hexColor: number): void {
+  const userPaint = mesh.userData.paintMaterial;
+  if (userPaint instanceof THREE.MeshStandardMaterial) {
+    userPaint.color.setHex(hexColor);
+    userPaint.emissive.setHex(hexColor).multiplyScalar(0.12);
+    return;
+  }
+
+  const paintPartNames = new Set(['body_shell', 'hood', 'trunk', 'door_fl', 'door_fr']);
+  mesh.traverse((obj) => {
+    if (
+      obj instanceof THREE.Mesh &&
+      paintPartNames.has(obj.name) &&
+      obj.material instanceof THREE.MeshStandardMaterial
+    ) {
+      obj.material.color.setHex(hexColor);
+      obj.material.emissive.setHex(hexColor).multiplyScalar(0.12);
+    }
+  });
 }
 
 export class ProceduralVehicleFactory implements IProceduralAssetFactory<THREE.Group> {

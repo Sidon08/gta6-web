@@ -298,36 +298,74 @@ export function mergeSimpleBufferGeometries(geos: THREE.BufferGeometry[]): THREE
 }
 
 export function createPalmSharedGeometries(palette: ProceduralMaterialPalette): PalmGeometryBundle {
-  // Curved segmented trunk (height ~8.5m)
-  const segments = 6;
+  // Gracefully curved ringed Miami palm trunk (10 tapered segments, ~9.2m tall) + coconut cluster
+  const segments = 10;
   const trunkParts: THREE.BufferGeometry[] = [];
+  const totalH = 9.0;
+  const segH = totalH / segments;
+
   for (let i = 0; i < segments; i++) {
     const t0 = i / segments;
     const t1 = (i + 1) / segments;
-    const rBottom = 0.28 - t0 * 0.1;
-    const rTop = 0.28 - t1 * 0.1;
-    const segH = 1.45;
-    const cyl = new THREE.CylinderGeometry(rTop, rBottom, segH, 7);
-    const leanX = Math.pow(t0, 1.5) * 0.9;
-    cyl.rotateZ(-0.08 * t0);
-    cyl.translate(leanX, i * 1.38 + segH * 0.5, 0);
+    const rBottom = 0.34 - t0 * 0.16;
+    const rTop = 0.34 - t1 * 0.16 + 0.025; // subtle bark ring flare at top of each segment
+    const cyl = new THREE.CylinderGeometry(rTop, rBottom, segH * 1.08, 8);
+    const curveX = Math.sin(t0 * 1.15) * 1.45;
+    const curveZ = Math.cos(t0 * 0.9) * 0.25 - 0.25;
+    cyl.rotateZ(-0.14 * Math.cos(t0 * 1.15));
+    cyl.translate(curveX, i * segH + segH * 0.5, curveZ);
     trunkParts.push(cyl);
   }
+
+  const crownOriginX = Math.sin(1.15) * 1.45;
+  const crownOriginY = totalH;
+  const crownOriginZ = Math.cos(0.9) * 0.25 - 0.25;
+
+  // Coconut cluster nestled under crown
+  for (let c = 0; c < 3; c++) {
+    const a = (c / 3) * Math.PI * 2;
+    const nut = new THREE.SphereGeometry(0.18, 7, 6);
+    nut.translate(
+      crownOriginX + Math.cos(a) * 0.22,
+      crownOriginY - 0.22,
+      crownOriginZ + Math.sin(a) * 0.22
+    );
+    trunkParts.push(nut);
+  }
+
   const trunkGeometry = mergeSimpleBufferGeometries(trunkParts);
   for (const p of trunkParts) p.dispose();
 
-  // Arching crown of 7 palm fronds
+  // 12 arched multi-segment feathered fronds (3 drooping segments per frond)
   const frondParts: THREE.BufferGeometry[] = [];
-  const crownCount = 7;
+  const crownCount = 12;
+  const frondSegPitches = [0.55, 1.18, 1.82];
+  const frondSegRadii = [0.55, 0.72, 0.42];
+  const frondSegLens = [1.4, 1.55, 1.35];
+
   for (let i = 0; i < crownCount; i++) {
-    const angle = (i / crownCount) * Math.PI * 2;
-    const frond = new THREE.ConeGeometry(0.65, 3.6, 4, 2);
-    frond.scale(1.0, 1.0, 0.16);
-    frond.translate(0, 1.6, 0);
-    frond.rotateX(1.18);
-    frond.rotateY(angle);
-    frond.translate(0.95, 8.3, 0);
-    frondParts.push(frond);
+    const isUpperLayer = i % 2 === 0;
+    const yaw = (i / crownCount) * Math.PI * 2 + (isUpperLayer ? 0.08 : -0.05);
+    let distOut = 0.12;
+    let distUp = isUpperLayer ? 0.18 : -0.05;
+
+    for (let s = 0; s < 3; s++) {
+      const pitch = (frondSegPitches[s] ?? 1.0) - (isUpperLayer ? 0.18 : 0.0);
+      const len = frondSegLens[s] ?? 1.4;
+      const rad = frondSegRadii[s] ?? 0.5;
+
+      const blade = new THREE.ConeGeometry(rad, len, 4, 1);
+      blade.scale(1.0, 1.0, 0.14);
+      blade.translate(0, len * 0.5, 0);
+      blade.rotateX(pitch);
+      blade.translate(0, distUp, distOut);
+      blade.rotateY(yaw);
+      blade.translate(crownOriginX, crownOriginY, crownOriginZ);
+      frondParts.push(blade);
+
+      distOut += Math.sin(pitch) * (len * 0.88);
+      distUp += Math.cos(pitch) * (len * 0.88);
+    }
   }
   const canopyGeometry = mergeSimpleBufferGeometries(frondParts);
   for (const p of frondParts) p.dispose();

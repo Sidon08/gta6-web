@@ -132,6 +132,23 @@ async function handleMessage(
       break;
     }
 
+    case 'setVehicleBoost': {
+      core?.setVehicleBoost(msg.handle, msg.active);
+      break;
+    }
+
+    case 'repairVehicle': {
+      if (core === null) return;
+      const telemetry = core.repairVehicle(msg.handle);
+      if (telemetry !== null) {
+        sendResponse(scope, {
+          type: 'vehicle:telemetry',
+          telemetry,
+        });
+      }
+      break;
+    }
+
     case 'createCharacter': {
       if (core === null) return;
       const bodyHandle = core.createCharacter(

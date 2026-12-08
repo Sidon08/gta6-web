@@ -2,6 +2,7 @@
  * Seamless Zero-Loading Interiors on Vice Strip / Ocean Drive:
  * 1. Ocean View Safehouse (Hotel suite with save bed, wardrobe, portal onto Ocean Drive)
  * 2. Club Malibu (Neon lounge, pulsing dancefloor, DJ booth, transparent storefront)
+ * 3. Ammu-Vice & Pay'n'Spray (Weapon shop rack + neon garage repair bay)
  */
 
 import * as THREE from 'three';
@@ -17,7 +18,7 @@ import { createNeonSignMesh } from './procedural-buildings.js';
 import { ProceduralMaterialPalette } from './procedural-textures.js';
 import { LAND_ELEVATION_Y, SIDEWALK_STEP_Y } from './terrain.js';
 
-const PORTAL_LOAD_RADIUS_METERS = 55;
+const PORTAL_LOAD_RADIUS_METERS = 75;
 const FLOOR_Y = LAND_ELEVATION_Y + SIDEWALK_STEP_Y;
 
 interface ManagedInterior {
@@ -63,6 +64,7 @@ export class SeamlessInteriorManager {
 
     this.interiors.push(this.buildOceanViewSafehouse(palette));
     this.interiors.push(this.buildClubMalibu(palette));
+    this.interiors.push(this.buildAmmuViceShop(palette));
 
     for (const entry of this.interiors) {
       entry.group.visible = false;
@@ -325,6 +327,144 @@ export class SeamlessInteriorManager {
       group,
       animatedLights: [magentaSpot, cyanSpot],
       danceFloorMat,
+    };
+  }
+
+  private buildAmmuViceShop(palette: ProceduralMaterialPalette): ManagedInterior {
+    const id = 'ammu_vice_shop' as InteriorId;
+    const entrancePosition: Vec3 = { x: 245, y: FLOOR_Y, z: 124 };
+    const exitPosition: Vec3 = { x: 247, y: FLOOR_Y, z: 124 };
+    const bounds: AABB = {
+      min: { x: 214, y: FLOOR_Y - 0.5, z: 108 },
+      max: { x: 244.5, y: FLOOR_Y + 5.6, z: 140 },
+    };
+
+    const group = new THREE.Group();
+    group.name = 'interior_ammu_vice_shop';
+
+    const cx = (bounds.min.x + bounds.max.x) * 0.5;
+    const cz = (bounds.min.z + bounds.max.z) * 0.5;
+    const w = bounds.max.x - bounds.min.x; // 30.5m
+    const d = bounds.max.z - bounds.min.z; // 32m
+    const h = 5.4;
+
+    const concreteMat = palette.getStandardMaterial('bridge_concrete', 701);
+    const wallMat = palette.getStandardMaterial('art_deco_turquoise', 702);
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0x222a34,
+      roughness: 0.35,
+      metalness: 0.85,
+    });
+
+    // Garage + shop floor & roof
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(w, 0.2, d),
+      palette.getStandardMaterial('wet_asphalt', 703)
+    );
+    floor.position.set(cx, FLOOR_Y - 0.1, cz);
+    group.add(floor);
+
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(w, 0.3, d), concreteMat);
+    roof.position.set(cx, FLOOR_Y + h, cz);
+    group.add(roof);
+
+    // Back & side walls
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, h, d), concreteMat);
+    backWall.position.set(bounds.min.x, FLOOR_Y + h * 0.5, cz);
+    group.add(backWall);
+
+    const northWall = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.4), wallMat);
+    northWall.position.set(cx, FLOOR_Y + h * 0.5, bounds.min.z);
+    group.add(northWall);
+
+    const southWall = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.4), wallMat);
+    southWall.position.set(cx, FLOOR_Y + h * 0.5, bounds.max.z);
+    group.add(southWall);
+
+    // Wide open drive-in / walk-in storefront portal (8m wide)
+    const wingLen = (d - 8) * 0.5;
+    const frontL = new THREE.Mesh(new THREE.BoxGeometry(0.4, h, wingLen), wallMat);
+    frontL.position.set(bounds.max.x, FLOOR_Y + h * 0.5, entrancePosition.z - 4 - wingLen * 0.5);
+    group.add(frontL);
+
+    const frontR = new THREE.Mesh(new THREE.BoxGeometry(0.4, h, wingLen), wallMat);
+    frontR.position.set(bounds.max.x, FLOOR_Y + h * 0.5, entrancePosition.z + 4 + wingLen * 0.5);
+    group.add(frontR);
+
+    // Glowing Weapon Rack display along north interior wall
+    const rackBacking = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 2.8, 0.3),
+      new THREE.MeshStandardMaterial({
+        color: 0x161224,
+        emissive: 0xff2e97,
+        emissiveIntensity: 0.45,
+      })
+    );
+    rackBacking.position.set(cx - 2, FLOOR_Y + 2.0, bounds.min.z + 1.2);
+    group.add(rackBacking);
+
+    const gunMat = new THREE.MeshStandardMaterial({
+      color: 0xd0dae6,
+      emissive: 0x00f0ff,
+      emissiveIntensity: 0.9,
+      metalness: 0.9,
+      roughness: 0.2,
+    });
+    for (let i = 0; i < 4; i++) {
+      const gunDisplay = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.24, 0.16), gunMat);
+      gunDisplay.position.set(cx - 5.5 + i * 2.4, FLOOR_Y + 2.1, bounds.min.z + 1.45);
+      group.add(gunDisplay);
+    }
+
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(9.5, 1.1, 1.4), steelMat);
+    counter.position.set(cx - 2, FLOOR_Y + 0.55, bounds.min.z + 4.4);
+    group.add(counter);
+
+    // Pay'n'Spray Garage Repair Bay (south half) with neon spray arch
+    const sprayArchMat = new THREE.MeshStandardMaterial({
+      color: 0x00f0ff,
+      emissive: 0x00f0ff,
+      emissiveIntensity: 2.0,
+    });
+    const liftL = new THREE.Mesh(new THREE.BoxGeometry(0.35, 3.6, 0.35), sprayArchMat);
+    liftL.position.set(cx + 2, FLOOR_Y + 1.8, cz + 6);
+    const liftR = new THREE.Mesh(new THREE.BoxGeometry(0.35, 3.6, 0.35), sprayArchMat);
+    liftR.position.set(cx + 2, FLOOR_Y + 1.8, cz + 11.5);
+    const liftTop = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 5.8), sprayArchMat);
+    liftTop.position.set(cx + 2, FLOOR_Y + 3.6, cz + 8.75);
+    group.add(liftL, liftR, liftTop);
+
+    // Storefront neon sign facing Ocean Drive
+    const sign = createNeonSignMesh({
+      title: 'AMMU-VICE',
+      subtitle: "PAY'N'SPRAY",
+      primaryHex: '#ffaa00',
+      secondaryHex: '#00f0ff',
+      width: 6.8,
+      height: 2.1,
+    });
+    sign.position.set(bounds.max.x + 0.4, FLOOR_Y + 4.4, entrancePosition.z);
+    sign.rotation.y = Math.PI * 0.5;
+    group.add(sign);
+
+    const shopLight = new THREE.PointLight(0xffe0a8, 2.2, 34);
+    shopLight.position.set(cx, FLOOR_Y + 4.2, cz);
+    group.add(shopLight);
+
+    return {
+      descriptor: {
+        id,
+        name: "Ammu-Vice & Pay'n'Spray",
+        type: 'weapon_shop',
+        entrancePosition,
+        exitPosition,
+        bounds,
+        portalNormal: { x: 1, y: 0, z: 0 },
+        isLoaded: false,
+        isPlayerInside: false,
+      },
+      group,
+      animatedLights: [shopLight],
     };
   }
 

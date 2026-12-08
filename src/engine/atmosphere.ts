@@ -262,6 +262,11 @@ const RAIN_PARTICLE_COUNT = 2200;
 const RAIN_VOLUME_XZ = 30;
 const RAIN_VOLUME_Y = 20;
 
+const CLOUD_COUNT = 48;
+const CLOUD_WRAP_XZ = 950;
+const ENV_WIDTH = 256;
+const ENV_HEIGHT = 128;
+
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
@@ -313,6 +318,20 @@ export class AtmosphereController {
   private readonly rainOffsets: Float32Array;
   private readonly rainSpeeds: Float32Array;
   private readonly rainDummy = new THREE.Object3D();
+
+  // Drifting Sunset Clouds (1 InstancedMesh draw call)
+  private readonly cloudMesh: THREE.InstancedMesh;
+  private readonly cloudMaterial: THREE.MeshStandardMaterial;
+  private readonly cloudPositions: Float32Array;
+  private readonly cloudScales: Float32Array;
+  private readonly cloudSpeedFactors: Float32Array;
+  private readonly cloudDummy = new THREE.Object3D();
+
+  // Procedural Equirectangular Environment Map (WebGPU + WebGL2)
+  private readonly envData: Uint8Array;
+  private readonly envTexture: THREE.DataTexture;
+  private lastEnvUpdateHour = -999;
+  private lastEnvUpdateRain = -999;
 
   // Dynamic lights & neon signs
   private readonly neonSigns = new Map<string, NeonSignEntry>();
@@ -481,7 +500,79 @@ export class AtmosphereController {
     this.rainMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.rainMesh);
 
+    // Drifting Sunset Clouds (48 layered puffs, 1 draw call)
+    const cloudGeo = new THREE.SphereGeometry(1, 10, 8);
+    this.cloudMaterial = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0x331c36,
+      emissiveIntensity: 0.35,
+      roughness: 0.92,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    this.cloudMesh = new THREE.InstancedMesh(cloudGeo, this.cloudMaterial, CLOUD_COUNT);
+    this.cloudMesh.name = 'vice_city_clouds';
+    this.cloudMesh.frustumCulled = false;
+    this.cloudMesh.renderOrder = -5;
+
+    this.cloudPositions = new Float32Array(CLOUD_COUNT * 3);
+    this.cloudScales = new Float32Array(CLOUD_COUNT * 3);
+    this.cloudSpeedFactors = new Float32Array(CLOUD_COUNT);
+    for (let i = 0; i < CLOUD_COUNT; i++) {
+      const idx = i * 3;
+      // Deterministic pseudo-random spread across Vice City sky
+      const h1 = Math.sin(i * 12.9898 + 1.23) * 43758.5453;
+      const h2 = Math.sin(i * 78.233 + 4.56) * 24634.6345;
+      const h3 = Math.sin(i * 39.425 + 7.89) * 18394.2917;
+      const r1 = h1 - Math.floor(h1);
+      const r2 = h2 - Math.floor(h2);
+      const r3 = h3 - Math.floor(h3);
+
+      const cx = (r1 * 2 - 1) * 880;
+      const cy = 175 + r2 * 60;
+      const cz = (r3 * 2 - 1) * 880;
+      this.cloudPositions[idx] = cx;
+      this.cloudPositions[idx + 1] = cy;
+      this.cloudPositions[idx + 2] = cz;
+
+      const sx = 28 + r2 * 44;
+      const sy = 5 + r3 * 7;
+      const sz = 22 + r1 * 34;
+      this.cloudScales[idx] = sx;
+      this.cloudScales[idx + 1] = sy;
+      this.cloudScales[idx + 2] = sz;
+      this.cloudSpeedFactors[i] = 0.75 + r1 * 0.55;
+
+      this.cloudDummy.position.set(cx, cy, cz);
+      this.cloudDummy.scale.set(sx, sy, sz);
+      this.cloudDummy.rotation.set(0, r3 * Math.PI, 0);
+      this.cloudDummy.updateMatrix();
+      this.cloudMesh.setMatrixAt(i, this.cloudDummy.matrix);
+    }
+    this.cloudMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.cloudMesh);
+
+    // Procedural 256x128 Equirectangular Environment Map for WebGPU & WebGL2 IBL
+    this.envData = new Uint8Array(ENV_WIDTH * ENV_HEIGHT * 4);
+    this.envTexture = new THREE.DataTexture(
+      this.envData,
+      ENV_WIDTH,
+      ENV_HEIGHT,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType
+    );
+    this.envTexture.mapping = THREE.EquirectangularReflectionMapping;
+    this.envTexture.colorSpace = THREE.SRGBColorSpace;
+    this.envTexture.magFilter = THREE.LinearFilter;
+    this.envTexture.minFilter = THREE.LinearFilter;
+    this.envTexture.generateMipmaps = false;
+    this.scene.environment = this.envTexture;
+    this.scene.environmentIntensity = 1.35;
+
     this.evaluateDayNightLighting(new THREE.Vector3(0, 0, 0));
+    this.updateEnvironmentTexture(true);
   }
 
   private createSkyDome(): THREE.Mesh {
@@ -774,10 +865,16 @@ export class AtmosphereController {
     // 5. Update instanced rain particles around camera
     this.updateRainParticles(frameDt, cameraPos);
 
-    // 6. Update wet asphalt materials
+    // 6. Update drifting sunset clouds
+    this.updateClouds(frameDt);
+
+    // 7. Update procedural equirectangular environment map on hour/weather shifts
+    this.updateEnvironmentTexture(false);
+
+    // 8. Update wet asphalt materials
     this.updateWetAsphaltMaterials();
 
-    // 7. Update neon sign flicker & intensity
+    // 9. Update neon sign flicker & intensity
     this.updateNeonSigns(elapsedSeconds);
   }
 
@@ -1041,6 +1138,170 @@ export class AtmosphereController {
     this.rainMesh.instanceMatrix.needsUpdate = true;
   }
 
+  private updateClouds(frameDt: number): void {
+    const dt = Math.max(0, Math.min(frameDt, 0.1));
+    const hour = this.timeOfDayState.hour;
+    const isNight = this.timeOfDayState.isNight;
+    const isDawnOrSunset =
+      (hour >= 5.0 && hour <= 7.8) || (hour >= 17.0 && hour <= 19.6);
+
+    if (this.currentRainIntensity > 0.25) {
+      this.cloudMaterial.color.setHex(0xffffff).lerp(this.stormGrayColor, 0.78);
+      this.cloudMaterial.emissive.setHex(0x161d28);
+      this.cloudMaterial.emissiveIntensity = 0.2;
+      this.cloudMaterial.opacity = lerp(0.76, 0.9, this.currentRainIntensity);
+    } else if (isDawnOrSunset) {
+      this.cloudMaterial.color
+        .copy(this.currentHorizonColor)
+        .lerp(new THREE.Color(0xff9e7d), 0.45);
+      this.cloudMaterial.emissive
+        .copy(this.currentMidColor)
+        .lerp(new THREE.Color(0xd9488f), 0.4);
+      this.cloudMaterial.emissiveIntensity = 0.45;
+      this.cloudMaterial.opacity = 0.78;
+    } else if (isNight) {
+      this.cloudMaterial.color.setHex(0x282356);
+      this.cloudMaterial.emissive.setHex(0x1b123b);
+      this.cloudMaterial.emissiveIntensity = 0.3;
+      this.cloudMaterial.opacity = 0.65;
+    } else {
+      this.cloudMaterial.color.setHex(0xf7fbff);
+      this.cloudMaterial.emissive.copy(this.currentMidColor);
+      this.cloudMaterial.emissiveIntensity = 0.16;
+      this.cloudMaterial.opacity = 0.74;
+    }
+
+    const vx = this.currentWindDir.x * this.currentWindSpeed * 0.65;
+    const vz = this.currentWindDir.y * this.currentWindSpeed * 0.65;
+
+    for (let i = 0; i < CLOUD_COUNT; i++) {
+      const idx = i * 3;
+      const speedMul = this.cloudSpeedFactors[i] ?? 1.0;
+      let cx = (this.cloudPositions[idx] ?? 0) + vx * speedMul * dt;
+      const cy = this.cloudPositions[idx + 1] ?? 195;
+      let cz = (this.cloudPositions[idx + 2] ?? 0) + vz * speedMul * dt;
+
+      if (cx > CLOUD_WRAP_XZ) cx -= CLOUD_WRAP_XZ * 2;
+      else if (cx < -CLOUD_WRAP_XZ) cx += CLOUD_WRAP_XZ * 2;
+      if (cz > CLOUD_WRAP_XZ) cz -= CLOUD_WRAP_XZ * 2;
+      else if (cz < -CLOUD_WRAP_XZ) cz += CLOUD_WRAP_XZ * 2;
+
+      this.cloudPositions[idx] = cx;
+      this.cloudPositions[idx + 2] = cz;
+
+      this.cloudDummy.position.set(cx, cy, cz);
+      this.cloudDummy.scale.set(
+        this.cloudScales[idx] ?? 40,
+        this.cloudScales[idx + 1] ?? 8,
+        this.cloudScales[idx + 2] ?? 32
+      );
+      this.cloudDummy.rotation.set(0, (i * 0.618) % Math.PI, 0);
+      this.cloudDummy.updateMatrix();
+      this.cloudMesh.setMatrixAt(i, this.cloudDummy.matrix);
+    }
+    this.cloudMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private updateEnvironmentTexture(force: boolean): void {
+    const hour = this.timeOfDayState.hour;
+    const rain = this.currentRainIntensity;
+    if (
+      !force &&
+      Math.abs(hour - this.lastEnvUpdateHour) < 0.25 &&
+      Math.abs(rain - this.lastEnvUpdateRain) < 0.25
+    ) {
+      return;
+    }
+    this.lastEnvUpdateHour = hour;
+    this.lastEnvUpdateRain = rain;
+
+    const zR = this.currentZenithColor.r;
+    const zG = this.currentZenithColor.g;
+    const zB = this.currentZenithColor.b;
+    const mR = this.currentMidColor.r;
+    const mG = this.currentMidColor.g;
+    const mB = this.currentMidColor.b;
+    const hR = this.currentHorizonColor.r;
+    const hG = this.currentHorizonColor.g;
+    const hB = this.currentHorizonColor.b;
+    const sR = this.currentSunColor.r;
+    const sG = this.currentSunColor.g;
+    const sB = this.currentSunColor.b;
+    const gR = this.hemiLight.groundColor.r * 0.55;
+    const gG = this.hemiLight.groundColor.g * 0.55;
+    const gB = this.hemiLight.groundColor.b * 0.55;
+
+    const sunX = this.sunDirection.x;
+    const sunY = this.sunDirection.y;
+    const sunZ = this.sunDirection.z;
+    const neon = this.timeOfDayState.neonIntensity * (1 - rain * 0.35);
+
+    const data = this.envData;
+    for (let y = 0; y < ENV_HEIGHT; y++) {
+      // Equirectangular v in [0, 1] -> elevation phi in [-PI/2, +PI/2]
+      const v = (y + 0.5) / ENV_HEIGHT;
+      const phi = (v - 0.5) * Math.PI;
+      const sinPhi = Math.sin(phi);
+      const cosPhi = Math.cos(phi);
+
+      let baseR: number;
+      let baseG: number;
+      let baseB: number;
+
+      if (sinPhi >= 0) {
+        if (sinPhi < 0.28) {
+          const t = sinPhi / 0.28;
+          baseR = lerp(hR, mR, t);
+          baseG = lerp(hG, mG, t);
+          baseB = lerp(hB, mB, t);
+        } else {
+          const t = (sinPhi - 0.28) / 0.72;
+          baseR = lerp(mR, zR, t);
+          baseG = lerp(mG, zG, t);
+          baseB = lerp(mB, zB, t);
+        }
+      } else {
+        const downT = Math.min(1, -sinPhi * 2.2);
+        baseR = lerp(hR * 0.42, gR, downT);
+        baseG = lerp(hG * 0.42, gG, downT);
+        baseB = lerp(hB * 0.42, gB, downT);
+      }
+
+      // Horizon neon glow band (Vice City cyan/magenta skyline reflections)
+      const horizonBand = Math.exp(-sinPhi * sinPhi * 95.0) * neon * 0.48;
+
+      for (let x = 0; x < ENV_WIDTH; x++) {
+        const u = (x + 0.5) / ENV_WIDTH;
+        const theta = (u - 0.5) * Math.PI * 2;
+        const dx = cosPhi * Math.cos(theta);
+        const dy = sinPhi;
+        const dz = cosPhi * Math.sin(theta);
+
+        const sunDot = Math.max(0, dx * sunX + dy * sunY + dz * sunZ);
+        const sunGlow = Math.pow(sunDot, 16) * 0.55 + Math.pow(sunDot, 96) * 1.45;
+        const sunAtten = 1 - rain * 0.8;
+
+        const neonWave = 0.5 + 0.5 * Math.sin(theta * 3.0 + 0.7);
+        const neonR = horizonBand * lerp(0.15, 1.0, neonWave);
+        const neonG = horizonBand * lerp(0.95, 0.18, neonWave);
+        const neonB = horizonBand * lerp(1.0, 0.85, neonWave);
+
+        const r = Math.min(1, baseR + sR * sunGlow * sunAtten + neonR);
+        const g = Math.min(1, baseG + sG * sunGlow * sunAtten + neonG);
+        const b = Math.min(1, baseB + sB * sunGlow * sunAtten + neonB);
+
+        const offset = (y * ENV_WIDTH + x) * 4;
+        data[offset] = Math.round(r * 255);
+        data[offset + 1] = Math.round(g * 255);
+        data[offset + 2] = Math.round(b * 255);
+        data[offset + 3] = 255;
+      }
+    }
+
+    this.envTexture.needsUpdate = true;
+    (this.envTexture as THREE.Texture & { needsPMREMUpdate?: boolean }).needsPMREMUpdate = true;
+  }
+
   private updateWetAsphaltMaterials(): void {
     const childCount = this.scene.children.length;
     if (childCount !== this.lastWetScanChildCount) {
@@ -1092,6 +1353,7 @@ export class AtmosphereController {
 
     this.scene.remove(
       this.rainMesh,
+      this.cloudMesh,
       this.skyMesh,
       this.sunDiscMesh,
       this.sunLight,
@@ -1101,8 +1363,15 @@ export class AtmosphereController {
       this.ambientLight
     );
 
+    if (this.scene.environment === this.envTexture) {
+      this.scene.environment = null;
+    }
+    this.envTexture.dispose();
+
     this.rainMesh.geometry.dispose();
     this.rainMaterial.dispose();
+    this.cloudMesh.geometry.dispose();
+    this.cloudMaterial.dispose();
     this.sunDiscMesh.geometry.dispose();
     this.sunDiscMaterial.dispose();
     this.skyMesh.geometry.dispose();

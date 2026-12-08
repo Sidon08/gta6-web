@@ -292,6 +292,140 @@ export class SpatialSfxManager {
     osc.stop(now + duration + 0.01);
   }
 
+  public playCarHorn(): void {
+    if (!this.ctx) return;
+    const sfxOut = this.categoryOutputs.sfx ?? this.categoryOutputs.master;
+    if (!sfxOut) return;
+
+    const now = this.ctx.currentTime;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1650, now);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.018);
+    gain.gain.setValueAtTime(0.22, now + 0.24);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.31);
+
+    filter.connect(gain);
+    gain.connect(sfxOut);
+
+    for (const freqHz of [415.3, 523.25]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freqHz, now);
+      osc.connect(filter);
+      osc.start(now);
+      osc.stop(now + 0.32);
+    }
+  }
+
+  public playNitroWhoosh(): void {
+    if (!this.ctx) return;
+    const sfxOut = this.categoryOutputs.vehicle_engine ?? this.categoryOutputs.sfx;
+    if (!sfxOut) return;
+
+    const now = this.ctx.currentTime;
+    const turbine = this.ctx.createOscillator();
+    turbine.type = 'triangle';
+    turbine.frequency.setValueAtTime(190, now);
+    turbine.frequency.exponentialRampToValueAtTime(760, now + 0.28);
+
+    const tGain = this.ctx.createGain();
+    tGain.gain.setValueAtTime(0.0001, now);
+    tGain.gain.linearRampToValueAtTime(0.18, now + 0.05);
+    tGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+
+    turbine.connect(tGain);
+    tGain.connect(sfxOut);
+    turbine.start(now);
+    turbine.stop(now + 0.4);
+
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(480, now);
+      bp.frequency.exponentialRampToValueAtTime(2800, now + 0.25);
+      bp.frequency.exponentialRampToValueAtTime(900, now + 0.45);
+      bp.Q.value = 1.4;
+
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.36, now + 0.04);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.46);
+
+      src.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(sfxOut);
+      src.start(now);
+      src.stop(now + 0.48);
+    }
+  }
+
+  public playCashChime(): void {
+    if (!this.ctx) return;
+    const uiOut = this.categoryOutputs.ui ?? this.categoryOutputs.master;
+    if (!uiOut) return;
+
+    const now = this.ctx.currentTime;
+    const notes = [1318.51, 1760.0]; // E6 -> A6 crisp register ping
+    for (let i = 0; i < notes.length; i++) {
+      const start = now + i * 0.07;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(notes[i]!, start);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(0.22, start + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.26);
+
+      osc.connect(gain);
+      gain.connect(uiOut);
+      osc.start(start);
+      osc.stop(start + 0.28);
+    }
+  }
+
+  public playFanfare(kind: 'mission' | 'stunt'): void {
+    if (!this.ctx) return;
+    const uiOut = this.categoryOutputs.ui ?? this.categoryOutputs.master;
+    if (!uiOut) return;
+
+    const now = this.ctx.currentTime;
+    const freqs =
+      kind === 'mission'
+        ? [261.63, 329.63, 392.0, 523.25] // C4-E4-G4-C5 Vice synth chord
+        : [392.0, 493.88, 587.33, 783.99]; // G4-B4-D5-G5 stunt arpeggio
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(2400, now);
+    filter.connect(uiOut);
+
+    for (let i = 0; i < freqs.length; i++) {
+      const start = now + i * (kind === 'mission' ? 0.08 : 0.055);
+      const dur = kind === 'mission' ? 0.65 : 0.42;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freqs[i]!, start);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(0.11, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+      osc.connect(gain);
+      gain.connect(filter);
+      osc.start(start);
+      osc.stop(start + dur + 0.02);
+    }
+  }
+
   public dispose(): void {
     for (const handle of [...this.activeVoices.keys()]) {
       this.stop(handle);

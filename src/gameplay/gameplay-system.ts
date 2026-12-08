@@ -19,6 +19,7 @@ import type {
   ProtagonistId,
   ProtagonistProfile,
   Vec3,
+  VehicleClass,
   VehicleHandle,
   WeaponId,
   WeaponSpec,
@@ -193,6 +194,36 @@ export class GameplaySystem implements IGameplaySystem {
       const tod = this.renderEngine.timeOfDay;
       this.renderEngine.setTimeOfDay((tod.hour + 6) % 24, tod.timeScale);
     });
+  }
+
+  public purchaseWeaponOrAmmo(
+    weaponId: WeaponId,
+    cost: number
+  ): { readonly ok: boolean; readonly message: string } {
+    return this.inventory.purchaseWeaponOrAmmo(weaponId, cost);
+  }
+
+  public payAndSprayVehicle(cost = 250): boolean {
+    return this.protagonists.payAndSprayVehicle(cost);
+  }
+
+  public async stealAndEnterVehicle(
+    vehicleClass: VehicleClass,
+    position: Vec3,
+    headingRad: number
+  ): Promise<{ readonly entityId: EntityId; readonly handle: VehicleHandle } | null> {
+    if (this.combat.isInCover) {
+      this.combat.exitCover();
+    }
+    return this.protagonists.stealAndEnterVehicle(vehicleClass, position, headingRad);
+  }
+
+  public awardStuntJump(jumpId: string, rewardCash = 500): boolean {
+    return this.missions.awardStuntJump(jumpId, rewardCash);
+  }
+
+  public getCompletedStuntJumps(): readonly string[] {
+    return this.missions.getCompletedStuntJumps();
   }
 
   public registerVehicle(entityId: EntityId, handle: VehicleHandle): void {
