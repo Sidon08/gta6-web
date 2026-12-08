@@ -150,6 +150,18 @@ describe('Project Leonida Full Integration', () => {
     expect(runtime.gameplay.activeProtagonistId).toBe('jason');
     runtime.eventBus.flush();
     expect(switchEvents).toContain('lucia->jason');
+
+    // Holding W after switching to Jason visibly walks him forward (> 2.0m in 1.0s)
+    const jasonBefore = runtime.gameplay.getActiveProtagonist().position;
+    runtime.input.forward = true;
+    for (let i = 0; i < 60; i++) {
+      runtime.stepFixed(1 / 60);
+    }
+    runtime.input.forward = false;
+    const jasonAfter = runtime.gameplay.getActiveProtagonist().position;
+    expect(
+      Math.hypot(jasonAfter.x - jasonBefore.x, jasonAfter.z - jasonBefore.z)
+    ).toBeGreaterThan(2.0);
   });
 
   it('streams and evicts Quadtree chunks beyond 900m and resolves procedural fallback assets', async () => {

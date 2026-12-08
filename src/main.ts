@@ -1410,7 +1410,7 @@ export class GameRuntime {
         this.audio.playUiClick('confirm');
       },
       onSetWeather: (weather) => {
-        this.renderEngine.setWeather(weather, 1.5);
+        this.renderEngine.setWeather(weather, 0.4);
         this.audio.playUiClick('confirm');
       },
       onSaveGame: () => {

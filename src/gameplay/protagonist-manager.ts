@@ -62,10 +62,10 @@ const IDENTITY_QUAT: Quat = { x: 0, y: 0, z: 0, w: 1 };
 const ZERO_VEC3: Vec3 = { x: 0, y: 0, z: 0 };
 
 const LUCIA_SPAWN: Vec3 = { x: 262, y: 3.1, z: 22 };
-const LUCIA_VEHICLE_SPAWN: Vec3 = { x: 262, y: 2.75, z: 18.4 };
+const LUCIA_VEHICLE_SPAWN: Vec3 = { x: 265.0, y: 2.75, z: 19.0 };
 
 const JASON_SPAWN: Vec3 = { x: -240, y: 3.1, z: -65 };
-const JASON_VEHICLE_SPAWN: Vec3 = { x: -240, y: 2.75, z: -68.6 };
+const JASON_VEHICLE_SPAWN: Vec3 = { x: -237.0, y: 2.75, z: -68.0 };
 
 const VEHICLE_ENTER_RADIUS_METERS = 5.0;
 const SWITCH_TRANSITION_DURATION_SEC = 1.8;

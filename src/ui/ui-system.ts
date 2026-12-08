@@ -144,7 +144,6 @@ export class UISystem implements IUISystem {
   private nextToastId = 1;
   private readonly toasts: ToastRecord[] = [];
   private readonly weaponNameMap = new Map<WeaponId, string>();
-  private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 
   public get activeScreen(): UIScreenState {
     return this.screen;
@@ -164,7 +163,6 @@ export class UISystem implements IUISystem {
 
     this.injectStyles();
     this.buildDomTree();
-    this.registerKeyboardShortcuts();
     this.applyScreenState(this.screen);
   }
 
@@ -304,11 +302,6 @@ export class UISystem implements IUISystem {
   }
 
   public dispose(): void {
-    if (this.keydownHandler && typeof window !== 'undefined') {
-      window.removeEventListener('keydown', this.keydownHandler);
-      this.keydownHandler = null;
-    }
-
     for (const toast of this.toasts) {
       toast.element?.remove();
     }
@@ -601,17 +594,6 @@ export class UISystem implements IUISystem {
     track.appendChild(fill);
     parent.appendChild(track);
     return fill;
-  }
-
-  private registerKeyboardShortcuts(): void {
-    if (typeof window === 'undefined') return;
-    this.keydownHandler = (e: KeyboardEvent) => {
-      if (e.code === 'F3' || e.key === 'F3') {
-        e.preventDefault();
-        this.toggleDebugTelemetryOverlay();
-      }
-    };
-    window.addEventListener('keydown', this.keydownHandler);
   }
 
   private applyScreenState(screen: UIScreenState): void {

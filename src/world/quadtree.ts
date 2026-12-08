@@ -312,9 +312,9 @@ function generateChunkBlueprint(coord: ChunkCoord, bounds: AABB, district: Distr
     const blockZs = [cz - 22, cz + 22];
     for (const bx of blockXs) {
       if (
-        Math.abs(bx - VICE_ROAD_LAYOUT.DOWNTOWN_AVE_A_X) < 22 ||
-        Math.abs(bx - VICE_ROAD_LAYOUT.DOWNTOWN_AVE_B_X) < 20 ||
-        Math.abs(bx - VICE_ROAD_LAYOUT.DOWNTOWN_AVE_C_X) < 20
+        Math.abs(bx - VICE_ROAD_LAYOUT.DOWNTOWN_AVE_A_X) <= 27 ||
+        Math.abs(bx - VICE_ROAD_LAYOUT.DOWNTOWN_AVE_B_X) <= 27 ||
+        Math.abs(bx - VICE_ROAD_LAYOUT.DOWNTOWN_AVE_C_X) <= 27
       ) {
         continue;
       }
@@ -333,7 +333,7 @@ function generateChunkBlueprint(coord: ChunkCoord, bounds: AABB, district: Distr
     }
     if (!nearCrossStreet(cz, 18)) {
       streetlamps.push({
-        x: cx,
+        x: cx - 14.5,
         y: LAND_ELEVATION_Y + SIDEWALK_STEP_Y,
         z: cz,
         rotY: 0,

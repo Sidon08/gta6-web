@@ -259,8 +259,8 @@ interface DynamicLightEntry {
 }
 
 const RAIN_PARTICLE_COUNT = 2200;
-const RAIN_VOLUME_XZ = 68;
-const RAIN_VOLUME_Y = 34;
+const RAIN_VOLUME_XZ = 30;
+const RAIN_VOLUME_Y = 20;
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -442,27 +442,43 @@ export class AtmosphereController {
     this.scene.add(this.sunDiscMesh);
 
     // GPU-Instanced Rain Particles
-    const rainGeo = new THREE.BoxGeometry(0.024, 0.92, 0.024);
+    const rainGeo = new THREE.BoxGeometry(0.055, 1.45, 0.055);
     this.rainMaterial = new THREE.MeshBasicMaterial({
-      color: 0xc2ddff,
+      color: 0xd8f0ff,
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.78,
       depthWrite: false,
     });
     this.rainMesh = new THREE.InstancedMesh(rainGeo, this.rainMaterial, RAIN_PARTICLE_COUNT);
     this.rainMesh.name = 'weather_rain_instanced';
     this.rainMesh.frustumCulled = false;
+    this.rainMesh.count = RAIN_PARTICLE_COUNT;
     this.rainMesh.visible = this.currentRainIntensity > 0.01;
 
     this.rainOffsets = new Float32Array(RAIN_PARTICLE_COUNT * 3);
     this.rainSpeeds = new Float32Array(RAIN_PARTICLE_COUNT);
+    const initActive = this.currentRainIntensity > 0.02;
+    this.rainDummy.rotation.set(0, 0, 0);
     for (let i = 0; i < RAIN_PARTICLE_COUNT; i++) {
       const idx = i * 3;
-      this.rainOffsets[idx] = (Math.random() - 0.5) * RAIN_VOLUME_XZ;
-      this.rainOffsets[idx + 1] = Math.random() * RAIN_VOLUME_Y;
-      this.rainOffsets[idx + 2] = (Math.random() - 0.5) * RAIN_VOLUME_XZ;
+      const ox = (Math.random() - 0.5) * RAIN_VOLUME_XZ;
+      const oy = Math.random() * RAIN_VOLUME_Y;
+      const oz = (Math.random() - 0.5) * RAIN_VOLUME_XZ;
+      this.rainOffsets[idx] = ox;
+      this.rainOffsets[idx + 1] = oy;
+      this.rainOffsets[idx + 2] = oz;
       this.rainSpeeds[i] = 22 + Math.random() * 12;
+
+      this.rainDummy.position.set(ox, oy, oz);
+      if (initActive) {
+        this.rainDummy.scale.set(1, 1, 1);
+      } else {
+        this.rainDummy.scale.set(0, 0, 0);
+      }
+      this.rainDummy.updateMatrix();
+      this.rainMesh.setMatrixAt(i, this.rainDummy.matrix);
     }
+    this.rainMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.rainMesh);
 
     this.evaluateDayNightLighting(new THREE.Vector3(0, 0, 0));
@@ -978,9 +994,9 @@ export class AtmosphereController {
     }
 
     this.rainMesh.visible = true;
-    this.rainMaterial.opacity = 0.56 * this.currentRainIntensity;
+    this.rainMaterial.opacity = 0.78 * this.currentRainIntensity;
+    this.rainMesh.count = RAIN_PARTICLE_COUNT;
     const activeDrops = Math.max(100, Math.floor(RAIN_PARTICLE_COUNT * this.currentRainIntensity));
-    this.rainMesh.count = activeDrops;
 
     const windX = this.currentWindDir.x * this.currentWindSpeed * 0.35;
     const windZ = this.currentWindDir.y * this.currentWindSpeed * 0.35;
@@ -988,9 +1004,16 @@ export class AtmosphereController {
     const slantX = -Math.atan2(windZ, 24);
 
     const halfXZ = RAIN_VOLUME_XZ * 0.5;
-    const minY = Math.max(-2, cameraPos.y - 8);
+    const minY = Math.max(-2, cameraPos.y - 4);
 
-    for (let i = 0; i < activeDrops; i++) {
+    for (let i = 0; i < RAIN_PARTICLE_COUNT; i++) {
+      if (i >= activeDrops) {
+        this.rainDummy.scale.set(0, 0, 0);
+        this.rainDummy.updateMatrix();
+        this.rainMesh.setMatrixAt(i, this.rainDummy.matrix);
+        continue;
+      }
+
       const idx = i * 3;
       const speed = this.rainSpeeds[i] ?? 26;
 
@@ -1010,6 +1033,7 @@ export class AtmosphereController {
 
       this.rainDummy.position.set(cameraPos.x + ox, minY + oy, cameraPos.z + oz);
       this.rainDummy.rotation.set(slantX, 0, slantZ);
+      this.rainDummy.scale.set(1, 1, 1);
       this.rainDummy.updateMatrix();
       this.rainMesh.setMatrixAt(i, this.rainDummy.matrix);
     }
