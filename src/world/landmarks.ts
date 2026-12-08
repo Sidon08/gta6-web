@@ -139,7 +139,9 @@ export class ViceLandmarksAndCoast {
   readonly rootGroup = new THREE.Group();
 
   private readonly wheelRotor = new THREE.Group();
-  private readonly gondolas: THREE.Group[] = [];
+  private readonly gondolaInstanced: THREE.InstancedMesh;
+  private readonly wheelRadius = 13.5;
+  private readonly spokeCount = 12;
 
   private readonly umbrellaInstanced: THREE.InstancedMesh;
   private readonly loungerInstanced: THREE.InstancedMesh;
@@ -155,6 +157,20 @@ export class ViceLandmarksAndCoast {
 
   constructor(palette: ProceduralMaterialPalette) {
     this.rootGroup.name = 'vice_landmarks_and_coast';
+
+    const gondolaGeo = new THREE.BoxGeometry(1.5, 1.6, 2.2);
+    gondolaGeo.translate(0, -0.8, 0);
+    this.gondolaInstanced = new THREE.InstancedMesh(
+      gondolaGeo,
+      new THREE.MeshStandardMaterial({
+        color: 0xff77c8,
+        emissive: 0xff2e97,
+        emissiveIntensity: 0.55,
+        roughness: 0.35,
+      }),
+      this.spokeCount
+    );
+    this.gondolaInstanced.frustumCulled = false;
 
     // 1. Ocean Beach Pier & Rotating Neon "VICE STAR" Ferris Wheel
     this.buildPierAndFerrisWheel(palette);
@@ -427,24 +443,8 @@ export class ViceLandmarksAndCoast {
     for (const g of rimParts) g.dispose();
     this.wheelRotor.add(rotorMesh);
 
-    // 12 Gondola cabins (shared geometry & material, kept upright in update())
-    const gondolaGeo = new THREE.BoxGeometry(1.5, 1.6, 2.2);
-    const gondolaMat = new THREE.MeshStandardMaterial({
-      color: 0xff77c8,
-      emissive: 0xff2e97,
-      emissiveIntensity: 0.55,
-      roughness: 0.35,
-    });
-    for (let i = 0; i < spokeCount; i++) {
-      const ang = (i / spokeCount) * Math.PI * 2;
-      const gondolaPivot = new THREE.Group();
-      gondolaPivot.position.set(Math.cos(ang) * radius, Math.sin(ang) * radius, 0);
-      const cabin = new THREE.Mesh(gondolaGeo, gondolaMat);
-      cabin.position.y = -0.8;
-      gondolaPivot.add(cabin);
-      this.gondolas.push(gondolaPivot);
-      this.wheelRotor.add(gondolaPivot);
-    }
+    // 12 Gondola cabins batched into 1 InstancedMesh draw call (counter-rotated upright in update())
+    this.wheelRotor.add(this.gondolaInstanced);
 
     pierGroup.add(this.wheelRotor);
     this.rootGroup.add(pierGroup);
@@ -498,9 +498,19 @@ export class ViceLandmarksAndCoast {
     // 1. Rotate Vice Star Ferris Wheel & counter-rotate gondolas to stay upright
     const wheelAngle = this.elapsedTime * 0.22;
     this.wheelRotor.rotation.z = wheelAngle;
-    for (const g of this.gondolas) {
-      g.rotation.z = -wheelAngle;
+    for (let i = 0; i < this.spokeCount; i++) {
+      const ang = (i / this.spokeCount) * Math.PI * 2;
+      this.dummy.position.set(
+        Math.cos(ang) * this.wheelRadius,
+        Math.sin(ang) * this.wheelRadius,
+        0
+      );
+      this.dummy.rotation.set(0, 0, -wheelAngle);
+      this.dummy.scale.set(1, 1, 1);
+      this.dummy.updateMatrix();
+      this.gondolaInstanced.setMatrixAt(i, this.dummy.matrix);
     }
+    this.gondolaInstanced.instanceMatrix.needsUpdate = true;
 
     // 2. Cruise Offshore Ocean Yachts
     for (let i = 0; i < this.boatTracks.length; i++) {
@@ -540,6 +550,7 @@ export class ViceLandmarksAndCoast {
         obj.geometry.dispose();
       }
     });
+    this.gondolaInstanced.dispose();
     this.umbrellaInstanced.dispose();
     this.loungerInstanced.dispose();
     this.yachtInstanced.dispose();

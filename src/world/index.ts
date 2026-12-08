@@ -88,7 +88,10 @@ export {
   createProceduralWeaponMesh,
   setVehiclePaintColor,
 } from './procedural-vehicles.js';
-export type { CharacterArchetype } from './procedural-vehicles.js';
+export type {
+  CharacterArchetype,
+  ProceduralVehicleMeshOptions,
+} from './procedural-vehicles.js';
 
 export { buildChunkTerrainBuffers } from './chunk.worker.js';
 export type {

@@ -124,8 +124,8 @@ const WEATHER_HOTKEY_MAP: Record<string, WeatherType> = {
   '9': 'neon_fog',
 };
 
-const MAX_VISIBLE_TRAFFIC = 24;
-const MAX_VISIBLE_PEDESTRIANS = 32;
+const MAX_VISIBLE_TRAFFIC = 12;
+const MAX_VISIBLE_PEDESTRIANS = 16;
 const MAX_VISIBLE_POLICE_VEHICLES = 10;
 const MAX_VISIBLE_POLICE_FOOT = 6;
 
@@ -703,7 +703,7 @@ export class GameRuntime {
 
     for (let i = 0; i < MAX_VISIBLE_TRAFFIC; i++) {
       const vc = TRAFFIC_POOL_CLASSES[i % TRAFFIC_POOL_CLASSES.length] ?? 'sedan';
-      const mesh = createProceduralVehicleMesh(vc, 100 + i * 37);
+      const mesh = createProceduralVehicleMesh(vc, 100 + i * 37, { mergeBodyForTraffic: true });
       mesh.visible = false;
       this.livingWorldGroup.add(mesh);
       this.trafficPool.push({ mesh, wheels: this.extractWheels(mesh) });
@@ -718,7 +718,7 @@ export class GameRuntime {
 
     for (let i = 0; i < MAX_VISIBLE_POLICE_VEHICLES; i++) {
       const vc = i % 3 === 0 ? 'police_interceptor' : 'police_cruiser';
-      const mesh = createProceduralVehicleMesh(vc, 500 + i);
+      const mesh = createProceduralVehicleMesh(vc, 500 + i, { mergeBodyForTraffic: true });
       mesh.visible = false;
       this.livingWorldGroup.add(mesh);
       this.policeVehiclePool.push({

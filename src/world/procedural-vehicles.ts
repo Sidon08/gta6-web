@@ -75,10 +75,89 @@ function createExtrudedBodyShell(
   return geo;
 }
 
+export interface ProceduralVehicleMeshOptions {
+  readonly mergeBodyForTraffic?: boolean;
+}
+
+/** Merges multiple geometries into a single vertex-colored BufferGeometry (1 draw call). */
+function mergeColoredBufferGeometries(
+  parts: readonly { readonly geo: THREE.BufferGeometry; readonly colorHex: number }[]
+): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalIndices = 0;
+  for (const part of parts) {
+    const pos = part.geo.getAttribute('position');
+    totalVerts += pos.count;
+    totalIndices += part.geo.index ? part.geo.index.count : pos.count;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const colors = new Float32Array(totalVerts * 3);
+  const indices = new Uint32Array(totalIndices);
+
+  let vOffset = 0;
+  let iOffset = 0;
+  const tmpColor = new THREE.Color();
+
+  for (const part of parts) {
+    const g = part.geo;
+    const pos = g.getAttribute('position');
+    const norm = g.getAttribute('normal');
+    const uv = g.getAttribute('uv');
+    tmpColor.setHex(part.colorHex);
+
+    for (let i = 0; i < pos.count; i++) {
+      const vo3 = (vOffset + i) * 3;
+      const vo2 = (vOffset + i) * 2;
+      positions[vo3] = pos.getX(i);
+      positions[vo3 + 1] = pos.getY(i);
+      positions[vo3 + 2] = pos.getZ(i);
+      colors[vo3] = tmpColor.r;
+      colors[vo3 + 1] = tmpColor.g;
+      colors[vo3 + 2] = tmpColor.b;
+      if (norm) {
+        normals[vo3] = norm.getX(i);
+        normals[vo3 + 1] = norm.getY(i);
+        normals[vo3 + 2] = norm.getZ(i);
+      }
+      if (uv) {
+        uvs[vo2] = uv.getX(i);
+        uvs[vo2 + 1] = uv.getY(i);
+      }
+    }
+
+    if (g.index) {
+      for (let i = 0; i < g.index.count; i++) {
+        indices[iOffset + i] = g.index.getX(i) + vOffset;
+      }
+      iOffset += g.index.count;
+    } else {
+      for (let i = 0; i < pos.count; i++) {
+        indices[iOffset + i] = vOffset + i;
+      }
+      iOffset += pos.count;
+    }
+
+    vOffset += pos.count;
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
 /** Builds a detailed procedural Three.js vehicle mesh with beveled ExtrudeGeometry body, 5-spoke wheels, headlights/taillights, and detachable parts. */
 export function createProceduralVehicleMesh(
   vehicleClass: VehicleClass,
-  seed = 1
+  seed = 1,
+  options: ProceduralVehicleMeshOptions = {}
 ): THREE.Group {
   const rng = createSeededRng(seed);
   const group = new THREE.Group();
@@ -88,6 +167,7 @@ export function createProceduralVehicleMesh(
     return buildHelicopterMesh(group);
   }
 
+  const mergeTraffic = options.mergeBodyForTraffic === true;
   const isPolice = vehicleClass === 'police_cruiser' || vehicleClass === 'police_interceptor';
   const isSuv = vehicleClass === 'suv';
   const isMuscle = vehicleClass === 'muscle';
@@ -129,72 +209,25 @@ export function createProceduralVehicleMesh(
     metalness: 0.94,
   });
 
-  // Beveled ExtrudeGeometry aerodynamic chassis shell
-  const bodyShell = new THREE.Mesh(
-    createExtrudedBodyShell(vehicleClass, bodyWidth, bodyHeight, bodyLen),
-    paintMat
-  );
-  bodyShell.name = 'body_shell';
-  bodyShell.castShadow = true;
-  bodyShell.receiveShadow = true;
-  group.add(bodyShell);
+  const cabinLen = isSuv ? bodyLen * 0.54 : bodyLen * 0.4;
+  const cabinHeight = isSuv ? 0.56 : 0.4;
+  const cabinY = 0.66 + bodyHeight * 0.45 + cabinHeight * 0.36;
 
-  // Subtle Vice City neon underglow strip on sports/supercars
-  if (isSupercar || isMuscle) {
-    const underglow = new THREE.Mesh(
-      new THREE.BoxGeometry(bodyWidth * 0.72, 0.03, bodyLen * 0.66),
-      new THREE.MeshBasicMaterial({
-        color: isSupercar ? 0x00f0ff : 0xff2e97,
-        transparent: true,
-        opacity: 0.55,
-      })
-    );
-    underglow.position.set(0, 0.22, 0);
-    group.add(underglow);
-  }
+  const shellGeo = createExtrudedBodyShell(vehicleClass, bodyWidth, bodyHeight, bodyLen);
+  const hoodGeo = new THREE.BoxGeometry(bodyWidth * 0.84, bodyHeight * 0.16, bodyLen * 0.32);
+  hoodGeo.rotateX(0.08);
+  hoodGeo.translate(0, 0.64 + bodyHeight * 0.42, bodyLen * 0.28);
 
-  // Tapered front hood (detachable 'hood')
-  const hood = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.84, bodyHeight * 0.16, bodyLen * 0.32),
-    paintMat
-  );
-  hood.name = 'hood';
-  hood.position.set(0, 0.64 + bodyHeight * 0.42, bodyLen * 0.28);
-  hood.rotation.x = 0.08;
-  hood.castShadow = true;
-  group.add(hood);
+  const trunkGeo = new THREE.BoxGeometry(bodyWidth * 0.84, bodyHeight * 0.16, bodyLen * 0.22);
+  trunkGeo.rotateX(-0.05);
+  trunkGeo.translate(0, 0.64 + bodyHeight * 0.42, -bodyLen * 0.34);
 
-  // Rear deck / trunk (detachable 'trunk')
-  const trunk = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.84, bodyHeight * 0.16, bodyLen * 0.22),
-    paintMat
-  );
-  trunk.name = 'trunk';
-  trunk.position.set(0, 0.64 + bodyHeight * 0.42, -bodyLen * 0.34);
-  trunk.rotation.x = -0.05;
-  group.add(trunk);
+  const doorFlGeo = new THREE.BoxGeometry(0.08, bodyHeight * 0.72, bodyLen * 0.36);
+  doorFlGeo.translate(-bodyWidth * 0.48, 0.64, 0.02);
 
-  // Left & Right front doors (detachable 'door_fl', 'door_fr')
-  const doorColor = isPolice
-    ? new THREE.MeshStandardMaterial({ color: 0xf4f6f9, roughness: 0.24, metalness: 0.35 })
-    : paintMat;
-  const doorFl = new THREE.Mesh(
-    new THREE.BoxGeometry(0.08, bodyHeight * 0.72, bodyLen * 0.36),
-    doorColor
-  );
-  doorFl.name = 'door_fl';
-  doorFl.position.set(-bodyWidth * 0.48, 0.64, 0.02);
-  group.add(doorFl);
+  const doorFrGeo = new THREE.BoxGeometry(0.08, bodyHeight * 0.72, bodyLen * 0.36);
+  doorFrGeo.translate(bodyWidth * 0.48, 0.64, 0.02);
 
-  const doorFr = new THREE.Mesh(
-    new THREE.BoxGeometry(0.08, bodyHeight * 0.72, bodyLen * 0.36),
-    doorColor
-  );
-  doorFr.name = 'door_fr';
-  doorFr.position.set(bodyWidth * 0.48, 0.64, 0.02);
-  group.add(doorFr);
-
-  // Merged wheel arches + side mirrors + rear wing pylons
   const trimParts: THREE.BufferGeometry[] = [];
   for (const ax of [-bodyWidth * 0.48, bodyWidth * 0.48]) {
     for (const az of [bodyLen * 0.32, -bodyLen * 0.32]) {
@@ -213,94 +246,184 @@ export function createProceduralVehicleMesh(
       trimParts.push(pylon);
     }
   }
-  const mergedTrim = new THREE.Mesh(mergeSimpleBufferGeometries(trimParts), trimMat);
-  for (const g of trimParts) g.dispose();
-  group.add(mergedTrim);
-
-  // Sloped cabin glass + windshield ('windshield')
-  const cabinLen = isSuv ? bodyLen * 0.54 : bodyLen * 0.4;
-  const cabinHeight = isSuv ? 0.56 : 0.4;
-  const cabinY = 0.66 + bodyHeight * 0.45 + cabinHeight * 0.36;
-
-  const cabin = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.82, cabinHeight, cabinLen * 0.72),
-    glassMat
-  );
-  cabin.position.set(0, cabinY, -0.22);
-  group.add(cabin);
-
-  const windshield = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.78, cabinHeight * 1.12, 0.08),
-    glassMat
-  );
-  windshield.name = 'windshield';
-  windshield.position.set(0, cabinY - 0.02, -0.22 + cabinLen * 0.42);
-  windshield.rotation.x = -0.62;
-  group.add(windshield);
-
-  // Muscle blower / Rear window louvers / Supercar rear wing
   if (isMuscle) {
-    const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.2, 0.65), chromeMat);
-    scoop.position.set(0, 0.64 + bodyHeight * 0.52 + 0.08, bodyLen * 0.26);
-    group.add(scoop);
-
-    const louver = new THREE.Mesh(new THREE.BoxGeometry(bodyWidth * 0.72, 0.06, 0.68), trimMat);
-    louver.position.set(0, cabinY + 0.12, -bodyLen * 0.28);
-    louver.rotation.x = 0.32;
-    group.add(louver);
-  } else if (isSupercar) {
-    const spoiler = new THREE.Mesh(new THREE.BoxGeometry(bodyWidth * 0.94, 0.07, 0.34), paintMat);
-    spoiler.position.set(0, 0.66 + bodyHeight * 0.5 + 0.22, -bodyLen * 0.45);
-    group.add(spoiler);
+    const louver = new THREE.BoxGeometry(bodyWidth * 0.72, 0.06, 0.68);
+    louver.rotateX(0.32);
+    louver.translate(0, cabinY + 0.12, -bodyLen * 0.28);
+    trimParts.push(louver);
   }
 
-  // Front & rear detachable bumpers ('bumper_front', 'bumper_rear') + merged dual chrome exhausts
-  const bumperGeo = new THREE.BoxGeometry(bodyWidth + 0.06, 0.22, 0.22);
-  const frontBumper = new THREE.Mesh(bumperGeo, trimMat);
-  frontBumper.name = 'bumper_front';
-  frontBumper.position.set(0, 0.4, bodyLen * 0.5);
-  group.add(frontBumper);
-
-  const rearBumper = new THREE.Mesh(bumperGeo, trimMat);
-  rearBumper.name = 'bumper_rear';
-  rearBumper.position.set(0, 0.4, -bodyLen * 0.5);
-  group.add(rearBumper);
-
-  const exhaustParts: THREE.BufferGeometry[] = [];
+  const chromeParts: THREE.BufferGeometry[] = [];
   for (const ex of [-bodyWidth * 0.26, bodyWidth * 0.26]) {
     const pipe = new THREE.CylinderGeometry(0.055, 0.055, 0.18, 8);
     pipe.rotateX(Math.PI * 0.5);
     pipe.translate(ex, 0.32, -bodyLen * 0.52);
-    exhaustParts.push(pipe);
+    chromeParts.push(pipe);
   }
-  const exhaustMesh = new THREE.Mesh(mergeSimpleBufferGeometries(exhaustParts), chromeMat);
-  for (const g of exhaustParts) g.dispose();
-  group.add(exhaustMesh);
+  if (isMuscle) {
+    const scoop = new THREE.BoxGeometry(0.45, 0.2, 0.65);
+    scoop.translate(0, 0.64 + bodyHeight * 0.52 + 0.08, bodyLen * 0.26);
+    chromeParts.push(scoop);
+  }
 
-  // Separate left/right headlights ('headlight_l', 'headlight_r') + full-width taillight bar ('taillights')
-  const hlLeft = new THREE.Mesh(
-    new THREE.BoxGeometry(0.36, 0.14, 0.08),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 2.5 })
-  );
-  hlLeft.name = 'headlight_l';
-  hlLeft.position.set(-bodyWidth * 0.33, 0.64, bodyLen * 0.49);
-  group.add(hlLeft);
+  const frontBumperGeo = new THREE.BoxGeometry(bodyWidth + 0.06, 0.22, 0.22);
+  frontBumperGeo.translate(0, 0.4, bodyLen * 0.5);
+  const rearBumperGeo = new THREE.BoxGeometry(bodyWidth + 0.06, 0.22, 0.22);
+  rearBumperGeo.translate(0, 0.4, -bodyLen * 0.5);
 
-  const hlRight = new THREE.Mesh(
-    new THREE.BoxGeometry(0.36, 0.14, 0.08),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 2.5 })
-  );
-  hlRight.name = 'headlight_r';
-  hlRight.position.set(bodyWidth * 0.33, 0.64, bodyLen * 0.49);
-  group.add(hlRight);
+  const cabinGeo = new THREE.BoxGeometry(bodyWidth * 0.82, cabinHeight, cabinLen * 0.72);
+  cabinGeo.translate(0, cabinY, -0.22);
+  const windshieldGeo = new THREE.BoxGeometry(bodyWidth * 0.78, cabinHeight * 1.12, 0.08);
+  windshieldGeo.rotateX(-0.62);
+  windshieldGeo.translate(0, cabinY - 0.02, -0.22 + cabinLen * 0.42);
 
-  const taillights = new THREE.Mesh(
-    new THREE.BoxGeometry(bodyWidth * 0.86, 0.12, 0.08),
-    new THREE.MeshStandardMaterial({ color: 0xff1122, emissive: 0xff1122, emissiveIntensity: 1.8 })
-  );
-  taillights.name = 'taillights';
-  taillights.position.set(0, 0.66, -bodyLen * 0.49);
-  group.add(taillights);
+  const hlLeftGeo = new THREE.BoxGeometry(0.36, 0.14, 0.08);
+  hlLeftGeo.translate(-bodyWidth * 0.33, 0.64, bodyLen * 0.49);
+  const hlRightGeo = new THREE.BoxGeometry(0.36, 0.14, 0.08);
+  hlRightGeo.translate(bodyWidth * 0.33, 0.64, bodyLen * 0.49);
+  const tailGeo = new THREE.BoxGeometry(bodyWidth * 0.86, 0.12, 0.08);
+  tailGeo.translate(0, 0.66, -bodyLen * 0.49);
+
+  if (mergeTraffic) {
+    // AI Traffic mode: 7 draw calls total (paint, trim+chrome+glass, lights, 4 spinning wheels)
+    const paintParts: THREE.BufferGeometry[] = [shellGeo, hoodGeo, trunkGeo];
+    if (!isPolice) {
+      paintParts.push(doorFlGeo, doorFrGeo);
+    }
+    if (isSupercar) {
+      const spoilerGeo = new THREE.BoxGeometry(bodyWidth * 0.94, 0.07, 0.34);
+      spoilerGeo.translate(0, 0.66 + bodyHeight * 0.5 + 0.22, -bodyLen * 0.45);
+      paintParts.push(spoilerGeo);
+    }
+    const mergedPaint = new THREE.Mesh(mergeSimpleBufferGeometries(paintParts), paintMat);
+    mergedPaint.name = 'body_shell';
+    mergedPaint.castShadow = true;
+    mergedPaint.receiveShadow = true;
+    group.add(mergedPaint);
+    for (const g of paintParts) g.dispose();
+
+    const coloredTrimEntries: Array<{ geo: THREE.BufferGeometry; colorHex: number }> = [];
+    for (const g of trimParts) coloredTrimEntries.push({ geo: g, colorHex: 0x181a1e });
+    coloredTrimEntries.push({ geo: frontBumperGeo, colorHex: 0x181a1e });
+    coloredTrimEntries.push({ geo: rearBumperGeo, colorHex: 0x181a1e });
+    for (const g of chromeParts) coloredTrimEntries.push({ geo: g, colorHex: 0xdce4ee });
+    coloredTrimEntries.push({ geo: cabinGeo, colorHex: 0x152536 });
+    coloredTrimEntries.push({ geo: windshieldGeo, colorHex: 0x152536 });
+    if (isPolice) {
+      coloredTrimEntries.push({ geo: doorFlGeo, colorHex: 0xf4f6f9 });
+      coloredTrimEntries.push({ geo: doorFrGeo, colorHex: 0xf4f6f9 });
+    }
+    const mergedTrim = new THREE.Mesh(
+      mergeColoredBufferGeometries(coloredTrimEntries),
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.6 })
+    );
+    group.add(mergedTrim);
+    for (const e of coloredTrimEntries) e.geo.dispose();
+
+    const lightsMesh = new THREE.Mesh(
+      mergeColoredBufferGeometries([
+        { geo: hlLeftGeo, colorHex: 0xffffff },
+        { geo: hlRightGeo, colorHex: 0xffffff },
+        { geo: tailGeo, colorHex: 0xff1122 },
+      ]),
+      new THREE.MeshBasicMaterial({ vertexColors: true })
+    );
+    hlLeftGeo.dispose();
+    hlRightGeo.dispose();
+    tailGeo.dispose();
+    group.add(lightsMesh);
+  } else {
+    // Hero / Player / Stolen vehicle mode: keeps all detachable parts + separate lights
+    const paintStaticParts: THREE.BufferGeometry[] = [shellGeo];
+    if (isSupercar) {
+      const spoilerGeo = new THREE.BoxGeometry(bodyWidth * 0.94, 0.07, 0.34);
+      spoilerGeo.translate(0, 0.66 + bodyHeight * 0.5 + 0.22, -bodyLen * 0.45);
+      paintStaticParts.push(spoilerGeo);
+    }
+    const bodyShell = new THREE.Mesh(mergeSimpleBufferGeometries(paintStaticParts), paintMat);
+    for (const g of paintStaticParts) g.dispose();
+    bodyShell.name = 'body_shell';
+    bodyShell.castShadow = true;
+    bodyShell.receiveShadow = true;
+    group.add(bodyShell);
+
+    if (isSupercar || isMuscle) {
+      const underglow = new THREE.Mesh(
+        new THREE.BoxGeometry(bodyWidth * 0.72, 0.03, bodyLen * 0.66),
+        new THREE.MeshBasicMaterial({
+          color: isSupercar ? 0x00f0ff : 0xff2e97,
+          transparent: true,
+          opacity: 0.55,
+        })
+      );
+      underglow.position.set(0, 0.22, 0);
+      group.add(underglow);
+    }
+
+    const hood = new THREE.Mesh(hoodGeo, paintMat);
+    hood.name = 'hood';
+    hood.castShadow = true;
+    group.add(hood);
+
+    const trunk = new THREE.Mesh(trunkGeo, paintMat);
+    trunk.name = 'trunk';
+    group.add(trunk);
+
+    const doorColor = isPolice
+      ? new THREE.MeshStandardMaterial({ color: 0xf4f6f9, roughness: 0.24, metalness: 0.35 })
+      : paintMat;
+    const doorFl = new THREE.Mesh(doorFlGeo, doorColor);
+    doorFl.name = 'door_fl';
+    group.add(doorFl);
+
+    const doorFr = new THREE.Mesh(doorFrGeo, doorColor);
+    doorFr.name = 'door_fr';
+    group.add(doorFr);
+
+    const mergedTrim = new THREE.Mesh(mergeSimpleBufferGeometries(trimParts), trimMat);
+    for (const g of trimParts) g.dispose();
+    group.add(mergedTrim);
+
+    const cabin = new THREE.Mesh(cabinGeo, glassMat);
+    group.add(cabin);
+
+    const windshield = new THREE.Mesh(windshieldGeo, glassMat);
+    windshield.name = 'windshield';
+    group.add(windshield);
+
+    const frontBumper = new THREE.Mesh(frontBumperGeo, trimMat);
+    frontBumper.name = 'bumper_front';
+    group.add(frontBumper);
+
+    const rearBumper = new THREE.Mesh(rearBumperGeo, trimMat);
+    rearBumper.name = 'bumper_rear';
+    group.add(rearBumper);
+
+    const exhaustMesh = new THREE.Mesh(mergeSimpleBufferGeometries(chromeParts), chromeMat);
+    for (const g of chromeParts) g.dispose();
+    group.add(exhaustMesh);
+
+    const hlLeft = new THREE.Mesh(
+      hlLeftGeo,
+      new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 2.5 })
+    );
+    hlLeft.name = 'headlight_l';
+    group.add(hlLeft);
+
+    const hlRight = new THREE.Mesh(
+      hlRightGeo,
+      new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 2.5 })
+    );
+    hlRight.name = 'headlight_r';
+    group.add(hlRight);
+
+    const taillights = new THREE.Mesh(
+      tailGeo,
+      new THREE.MeshStandardMaterial({ color: 0xff1122, emissive: 0xff1122, emissiveIntensity: 1.8 })
+    );
+    taillights.name = 'taillights';
+    group.add(taillights);
+  }
 
   // Police roof lightbar (Red / Blue)
   if (isPolice) {
@@ -322,23 +445,35 @@ export function createProceduralVehicleMesh(
     group.add(bluePod);
   }
 
-  // 4 Distinct 5-Spoke Alloy Wheel Groups (wheel_0..wheel_3) for runtime spin animation
+  // 4 Distinct Merged 1-Draw-Call Wheel Meshes (wheel_0..wheel_3: tire + 5-spoke alloy + caliper)
   const wheelRadius = isSuv ? 0.42 : 0.36;
-  const wheelGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.28, 14);
-  wheelGeo.rotateZ(Math.PI * 0.5);
+  const tireGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.28, 14);
+  tireGeo.rotateZ(Math.PI * 0.5);
 
-  const rimParts: THREE.BufferGeometry[] = [];
   const hubGeo = new THREE.CylinderGeometry(wheelRadius * 0.56, wheelRadius * 0.56, 0.29, 10);
   hubGeo.rotateZ(Math.PI * 0.5);
-  rimParts.push(hubGeo);
+
+  const caliperGeo = new THREE.BoxGeometry(0.24, wheelRadius * 0.36, wheelRadius * 0.42);
+  caliperGeo.translate(0, 0.04, -wheelRadius * 0.18);
+
+  const wheelColorParts: Array<{ geo: THREE.BufferGeometry; colorHex: number }> = [
+    { geo: tireGeo, colorHex: 0x16181c },
+    { geo: hubGeo, colorHex: 0xdce4ee },
+    { geo: caliperGeo, colorHex: 0xff2244 },
+  ];
   for (let s = 0; s < 5; s++) {
     const ang = (s / 5) * Math.PI * 2;
     const spoke = new THREE.BoxGeometry(0.32, wheelRadius * 0.92, 0.055);
     spoke.rotateX(ang);
-    rimParts.push(spoke);
+    wheelColorParts.push({ geo: spoke, colorHex: 0xdce4ee });
   }
-  const alloyGeo = mergeSimpleBufferGeometries(rimParts);
-  for (const g of rimParts) g.dispose();
+  const mergedWheelGeo = mergeColoredBufferGeometries(wheelColorParts);
+  for (const part of wheelColorParts) part.geo.dispose();
+  const wheelMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.45,
+    metalness: 0.5,
+  });
 
   const wheelOffsets: readonly [number, number][] = [
     [-bodyWidth * 0.48, bodyLen * 0.32],
@@ -350,18 +485,11 @@ export function createProceduralVehicleMesh(
     const offset = wheelOffsets[i];
     if (!offset) continue;
     const [wx, wz] = offset;
-    const wheelGroup = new THREE.Group();
-    wheelGroup.name = `wheel_${i}`;
-    wheelGroup.position.set(wx, wheelRadius, wz);
-
-    const tire = new THREE.Mesh(wheelGeo, trimMat);
-    tire.castShadow = true;
-    wheelGroup.add(tire);
-
-    const rim = new THREE.Mesh(alloyGeo, chromeMat);
-    wheelGroup.add(rim);
-
-    group.add(wheelGroup);
+    const wheelMesh = new THREE.Mesh(mergedWheelGeo, wheelMat);
+    wheelMesh.name = `wheel_${i}`;
+    wheelMesh.position.set(wx, wheelRadius, wz);
+    wheelMesh.castShadow = !mergeTraffic;
+    group.add(wheelMesh);
   }
 
   return group;
@@ -561,35 +689,37 @@ export function createProceduralCharacterMesh(
     color: archetype === 'jason' ? 0x1d2636 : archetype === 'lucia' ? 0x291a2e : 0x242a34,
     roughness: 0.66,
   });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsHex, roughness: 0.78 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: 0xf0f4f8, roughness: 0.55 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.62 });
-  const hairMat = new THREE.MeshStandardMaterial({
-    color: archetype === 'lucia' ? 0x231614 : 0x3b2a1e,
-    roughness: 0.78,
+
+  const charLimbMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.68,
   });
 
-  // Smooth Capsule Legs pivoted at hip (y = 0.82)
+  // Smooth Capsule Legs pivoted at hip (y = 0.82) — merged 1 draw call per leg
   const legSpecs: readonly [string, number][] = [
     ['leg_l', -0.11],
     ['leg_r', 0.11],
   ];
   for (const [legName, lx] of legSpecs) {
-    const legPivot = new THREE.Group();
-    legPivot.name = legName;
-    legPivot.position.set(lx, 0.82, 0);
+    const legGeo = new THREE.CapsuleGeometry(0.078, 0.52, 4, 8);
+    legGeo.translate(0, -0.36, 0);
+    const shoeGeo = new THREE.CapsuleGeometry(0.068, 0.1, 4, 8);
+    shoeGeo.rotateX(Math.PI * 0.5);
+    shoeGeo.translate(0, -0.76, 0.04);
 
-    const legMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.078, 0.52, 4, 8), pantsMat);
-    legMesh.position.y = -0.36;
+    const legMesh = new THREE.Mesh(
+      mergeColoredBufferGeometries([
+        { geo: legGeo, colorHex: pantsHex },
+        { geo: shoeGeo, colorHex: 0xf0f4f8 },
+      ]),
+      charLimbMat
+    );
+    legGeo.dispose();
+    shoeGeo.dispose();
+    legMesh.name = legName;
+    legMesh.position.set(lx, 0.82, 0);
     legMesh.castShadow = true;
-    legPivot.add(legMesh);
-
-    const shoe = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.1, 4, 8), shoeMat);
-    shoe.rotation.x = Math.PI * 0.5;
-    shoe.position.set(0, -0.76, 0.04);
-    legPivot.add(shoe);
-
-    group.add(legPivot);
+    group.add(legMesh);
   }
 
   // Smooth Capsule Torso + Jacket Collar Accent
@@ -606,68 +736,76 @@ export function createProceduralCharacterMesh(
     group.add(collar);
   }
 
-  // Smooth Capsule Arms pivoted at shoulder (y = 1.34) + weapon_mount on arm_r
+  // Smooth Capsule Arms pivoted at shoulder (y = 1.34) — merged 1 draw call per arm + weapon_mount on arm_r
   const armSpecs: readonly [string, number][] = [
     ['arm_l', -0.26],
     ['arm_r', 0.26],
   ];
   for (const [armName, ax] of armSpecs) {
-    const armPivot = new THREE.Group();
-    armPivot.name = armName;
-    armPivot.position.set(ax, 1.34, 0);
+    const sleeveGeo = new THREE.CapsuleGeometry(0.064, 0.1, 4, 8);
+    sleeveGeo.translate(0, -0.1, 0);
+    const forearmGeo = new THREE.CapsuleGeometry(0.052, 0.28, 4, 8);
+    forearmGeo.translate(0, -0.32, 0);
+    const handGeo = new THREE.SphereGeometry(0.052, 8, 6);
+    handGeo.translate(0, -0.5, 0);
 
-    const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.1, 4, 8), shirtMat);
-    sleeve.position.y = -0.1;
-    armPivot.add(sleeve);
-
-    const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.28, 4, 8), skinMat);
-    forearm.position.y = -0.32;
-    forearm.castShadow = true;
-    armPivot.add(forearm);
-
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 6), skinMat);
-    hand.position.y = -0.5;
-    armPivot.add(hand);
+    const armMesh = new THREE.Mesh(
+      mergeColoredBufferGeometries([
+        { geo: sleeveGeo, colorHex: shirtHex },
+        { geo: forearmGeo, colorHex: skinHex },
+        { geo: handGeo, colorHex: skinHex },
+      ]),
+      charLimbMat
+    );
+    sleeveGeo.dispose();
+    forearmGeo.dispose();
+    handGeo.dispose();
+    armMesh.name = armName;
+    armMesh.position.set(ax, 1.34, 0);
+    armMesh.castShadow = true;
 
     if (armName === 'arm_r') {
       const weaponMount = new THREE.Group();
       weaponMount.name = 'weapon_mount';
       weaponMount.position.set(0, -0.5, 0.08);
-      armPivot.add(weaponMount);
+      armMesh.add(weaponMount);
     }
 
-    group.add(armPivot);
+    group.add(armMesh);
   }
 
-  // Smooth Head & sculpted hair / ponytail / police cap + Vice City aviator sunglasses
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.142, 12, 10), skinMat);
-  head.position.set(0, 1.54, 0);
-  head.castShadow = true;
-  group.add(head);
+  // Smooth Head & sculpted hair / ponytail / police cap + Vice City aviator sunglasses — merged 1 draw call
+  const hairHex = archetype === 'lucia' ? 0x231614 : 0x3b2a1e;
+  const headParts: Array<{ geo: THREE.BufferGeometry; colorHex: number }> = [];
+  const headGeo = new THREE.SphereGeometry(0.142, 12, 10);
+  headGeo.translate(0, 1.54, 0);
+  headParts.push({ geo: headGeo, colorHex: skinHex });
 
   if (archetype === 'police_officer') {
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.16, 0.1, 10), shirtMat);
-    cap.position.set(0, 1.65, 0);
-    group.add(cap);
+    const capGeo = new THREE.CylinderGeometry(0.15, 0.16, 0.1, 10);
+    capGeo.translate(0, 1.65, 0);
+    headParts.push({ geo: capGeo, colorHex: shirtHex });
   } else {
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.152, 12, 10), hairMat);
-    hair.position.set(0, 1.58, -0.02);
-    group.add(hair);
+    const hairGeo = new THREE.SphereGeometry(0.152, 12, 10);
+    hairGeo.translate(0, 1.58, -0.02);
+    headParts.push({ geo: hairGeo, colorHex: hairHex });
 
     if (archetype === 'lucia') {
-      const ponytail = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.18, 4, 8), hairMat);
-      ponytail.position.set(0, 1.48, -0.16);
-      ponytail.rotation.x = 0.45;
-      group.add(ponytail);
+      const ponytailGeo = new THREE.CapsuleGeometry(0.055, 0.18, 4, 8);
+      ponytailGeo.rotateX(0.45);
+      ponytailGeo.translate(0, 1.48, -0.16);
+      headParts.push({ geo: ponytailGeo, colorHex: hairHex });
     }
 
-    const glasses = new THREE.Mesh(
-      new THREE.BoxGeometry(0.21, 0.05, 0.06),
-      new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.12, metalness: 0.9 })
-    );
-    glasses.position.set(0, 1.55, 0.12);
-    group.add(glasses);
+    const glassesGeo = new THREE.BoxGeometry(0.21, 0.05, 0.06);
+    glassesGeo.translate(0, 1.55, 0.12);
+    headParts.push({ geo: glassesGeo, colorHex: 0x0b0e14 });
   }
+
+  const headMesh = new THREE.Mesh(mergeColoredBufferGeometries(headParts), charLimbMat);
+  for (const part of headParts) part.geo.dispose();
+  headMesh.castShadow = true;
+  group.add(headMesh);
 
   return group;
 }
