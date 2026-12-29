@@ -295,6 +295,11 @@ export class PhysicsSystem implements IPhysicsSystem {
         break;
       }
 
+      case 'character:state': {
+        this.characterStateCache.set(msg.state.handle, msg.state);
+        break;
+      }
+
       case 'step:done': {
         this.pendingStepMessages = Math.max(0, this.pendingStepMessages - 1);
         this.ingestStepOutput(msg.output);
@@ -507,6 +512,36 @@ export class PhysicsSystem implements IPhysicsSystem {
     }
   }
 
+  teleportVehicle(
+    handle: VehicleHandle,
+    position: Vec3,
+    rotation: Quat = { x: 0, y: 0, z: 0, w: 1 }
+  ): void {
+    if (this.worker !== null) {
+      const mirrorTel = this.syncQueryMirror?.teleportVehicle(handle, position, rotation);
+      const cached = mirrorTel ?? this.vehicleTelemetryCache.get(handle);
+      if (cached !== undefined) {
+        this.vehicleTelemetryCache.set(handle, {
+          ...cached,
+          speedKmh: 0,
+          rpm: 900,
+          currentGear: 1,
+          isDrifting: false,
+          wheelContacts: [false, false, false, false],
+          wheelCompressions: [0, 0, 0, 0],
+        });
+      }
+      this.postToWorker({ type: 'vehicle:teleport', handle, position, rotation });
+      return;
+    }
+    if (this.fallbackCore !== null) {
+      const updated = this.fallbackCore.teleportVehicle(handle, position, rotation);
+      if (updated !== null) {
+        this.vehicleTelemetryCache.set(handle, updated);
+      }
+    }
+  }
+
   getVehicleTelemetry(handle: VehicleHandle): VehicleRuntimeTelemetry | null {
     if (this.fallbackCore !== null) {
       return this.fallbackCore.getVehicleTelemetry(handle);
@@ -608,6 +643,33 @@ export class PhysicsSystem implements IPhysicsSystem {
       return;
     }
     this.fallbackCore?.recoverFromRagdoll(handle);
+  }
+
+  teleportCharacter(handle: CharacterHandle, position: Vec3): void {
+    if (this.worker !== null) {
+      const mirrorState = this.syncQueryMirror?.teleportCharacter(handle, position);
+      if (mirrorState !== null && mirrorState !== undefined) {
+        this.characterStateCache.set(handle, mirrorState);
+      } else {
+        const cached = this.characterStateCache.get(handle);
+        if (cached !== undefined) {
+          this.characterStateCache.set(handle, {
+            ...cached,
+            position: { x: position.x, y: position.y, z: position.z },
+            velocity: { x: 0, y: 0, z: 0 },
+            isGrounded: false,
+          });
+        }
+      }
+      this.postToWorker({ type: 'character:teleport', handle, position });
+      return;
+    }
+    if (this.fallbackCore !== null) {
+      const updated = this.fallbackCore.teleportCharacter(handle, position);
+      if (updated !== null) {
+        this.characterStateCache.set(handle, updated);
+      }
+    }
   }
 
   mountCharacterInVehicle(

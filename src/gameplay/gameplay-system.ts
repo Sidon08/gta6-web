@@ -26,8 +26,14 @@ import type {
 } from '../core/contracts/index.js';
 import { CombatSystem } from './combat-system.js';
 import { InventoryManager } from './inventory-manager.js';
-import { MissionManager } from './mission-manager.js';
+import { MissionManager, type PlayerStatsSnapshot } from './mission-manager.js';
 import { ProtagonistManager } from './protagonist-manager.js';
+import {
+  RaceManager,
+  type ActiveRaceState,
+  type RaceCatalogItem,
+  type RaceStepEvent,
+} from './race-manager.js';
 import { getWeaponSpec } from './weapon-catalog.js';
 
 export interface GameplaySystemDeps {
@@ -46,7 +52,9 @@ export class GameplaySystem implements IGameplaySystem {
   public readonly inventory: InventoryManager;
   public readonly combat: CombatSystem;
   public readonly missions: MissionManager;
+  public readonly races: RaceManager;
   private readonly renderEngine: IRenderEngine;
+  private readonly unsubRace: () => void;
 
   public constructor(deps: GameplaySystemDeps) {
     this.renderEngine = deps.renderEngine;
@@ -69,12 +77,23 @@ export class GameplaySystem implements IGameplaySystem {
       renderEngine: deps.renderEngine,
     });
 
+    this.races = new RaceManager();
+
     this.missions = new MissionManager({
       protagonists: this.protagonists,
       inventory: this.inventory,
       eventBus: deps.eventBus,
       ai: deps.ai,
+      races: this.races,
       saveEndpointUrl: deps.saveEndpointUrl,
+    });
+
+    this.unsubRace = this.races.onRaceEvent((evt) => {
+      if (evt.event === 'completed') {
+        this.protagonists.addCash(evt.rewardCash);
+        this.missions.recordRaceWin();
+        void this.missions.saveToLocalOrCloud();
+      }
     });
   }
 
@@ -99,9 +118,16 @@ export class GameplaySystem implements IGameplaySystem {
     this.protagonists.fixedUpdate(fixedDt);
     this.combat.fixedUpdate(fixedDt);
     this.missions.fixedUpdate(fixedDt);
+    const active = this.protagonists.getActiveProfile();
+    this.races.fixedUpdate(
+      fixedDt,
+      active.position,
+      this.protagonists.getActiveVehicleHandle() !== null
+    );
   }
 
   public dispose(): void {
+    this.unsubRace();
     this.missions.dispose();
     this.combat.dispose();
     this.protagonists.dispose();
@@ -215,7 +241,11 @@ export class GameplaySystem implements IGameplaySystem {
     if (this.combat.isInCover) {
       this.combat.exitCover();
     }
-    return this.protagonists.stealAndEnterVehicle(vehicleClass, position, headingRad);
+    const result = await this.protagonists.stealAndEnterVehicle(vehicleClass, position, headingRad);
+    if (result !== null) {
+      this.missions.recordCarStolen();
+    }
+    return result;
   }
 
   public awardStuntJump(jumpId: string, rewardCash = 500): boolean {
@@ -224,6 +254,80 @@ export class GameplaySystem implements IGameplaySystem {
 
   public getCompletedStuntJumps(): readonly string[] {
     return this.missions.getCompletedStuntJumps();
+  }
+
+  public getAllContracts(): readonly MissionState[] {
+    return this.missions.getAllContracts();
+  }
+
+  public launchContract(missionId: MissionId): boolean {
+    return this.missions.launchContract(missionId);
+  }
+
+  public startRace(raceId: string): boolean {
+    return this.races.startRace(raceId);
+  }
+
+  public cancelRace(): void {
+    this.races.cancelRace();
+  }
+
+  public getActiveRace(): ActiveRaceState | null {
+    return this.races.getActiveRace();
+  }
+
+  public getAvailableRaces(): readonly RaceCatalogItem[] {
+    return this.races.getAvailableRaces();
+  }
+
+  public onRaceEvent(listener: (event: RaceStepEvent) => void): () => void {
+    return this.races.onRaceEvent(listener);
+  }
+
+  public collectFlamingo(id: string): boolean {
+    return this.missions.collectFlamingo(id);
+  }
+
+  public getCollectedFlamingos(): readonly string[] {
+    return this.missions.getCollectedFlamingos();
+  }
+
+  public getPlayerStats(): PlayerStatsSnapshot {
+    return this.missions.getPlayerStats();
+  }
+
+  public recordDistanceDriven(meters: number): void {
+    this.missions.recordDistanceDriven(meters);
+  }
+
+  public recordCarStolen(): void {
+    this.missions.recordCarStolen();
+  }
+
+  public recordWantedLevel(stars: number): void {
+    this.missions.recordWantedLevel(stars);
+  }
+
+  public buyBodyArmor(cost = 300): { readonly ok: boolean; readonly message: string } {
+    return this.protagonists.buyBodyArmor(cost);
+  }
+
+  public bribeAuthorities(cost = 500): { readonly ok: boolean; readonly message: string } {
+    return this.protagonists.bribeAuthorities(cost);
+  }
+
+  public requestMechanicDelivery(
+    targetPos: Vec3,
+    headingRad: number
+  ): { readonly ok: boolean; readonly message: string } {
+    return this.protagonists.requestMechanicDelivery(targetPos, headingRad);
+  }
+
+  public fastTravelTo(position: Vec3): boolean {
+    if (this.combat.isInCover) {
+      this.combat.exitCover();
+    }
+    return this.protagonists.fastTravelTo(position);
   }
 
   public registerVehicle(entityId: EntityId, handle: VehicleHandle): void {

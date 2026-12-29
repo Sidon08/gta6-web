@@ -61,14 +61,14 @@ export class RadialWheelController {
     this.callbacks = callbacks;
 
     this.container = document.createElement('div');
-    this.container.className = 'vice-wheel-container';
+    this.container.className = 'gta6-wheel-container';
 
     const center = document.createElement('div');
-    center.className = 'vice-wheel-center';
+    center.className = 'gta6-wheel-center';
     this.centerTitle = document.createElement('div');
-    this.centerTitle.className = 'vice-wheel-center-title';
+    this.centerTitle.className = 'gta6-wheel-center-title';
     this.centerSub = document.createElement('div');
-    this.centerSub.className = 'vice-wheel-center-sub';
+    this.centerSub.className = 'gta6-wheel-center-sub';
     center.appendChild(this.centerTitle);
     center.appendChild(this.centerSub);
     this.container.appendChild(center);
@@ -76,12 +76,12 @@ export class RadialWheelController {
     // Pre-allocate 8 slot nodes (reused for both 8-slot Weapon and 5-slot Radio wheels)
     for (let i = 0; i < 8; i++) {
       const slot = document.createElement('div');
-      slot.className = 'vice-wheel-slot';
+      slot.className = 'gta6-wheel-slot';
 
       const nameEl = document.createElement('div');
-      nameEl.className = 'vice-wheel-slot-name';
+      nameEl.className = 'gta6-wheel-slot-name';
       const metaEl = document.createElement('div');
-      metaEl.className = 'vice-wheel-slot-meta';
+      metaEl.className = 'gta6-wheel-slot-meta';
 
       slot.appendChild(nameEl);
       slot.appendChild(metaEl);

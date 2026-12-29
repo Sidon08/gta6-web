@@ -426,6 +426,81 @@ export class SpatialSfxManager {
     }
   }
 
+  public playPhoneBeep(): void {
+    if (!this.ctx) return;
+    const uiOut = this.categoryOutputs.ui ?? this.categoryOutputs.master;
+    if (!uiOut) return;
+
+    const now = this.ctx.currentTime;
+    const notes = [1480.0, 1975.5]; // Clean digital smartphone double-chirp
+    for (let i = 0; i < notes.length; i++) {
+      const start = now + i * 0.045;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(notes[i]!, start);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(0.14, start + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.055);
+
+      osc.connect(gain);
+      gain.connect(uiOut);
+      osc.start(start);
+      osc.stop(start + 0.065);
+    }
+  }
+
+  public playCheckpointChime(): void {
+    if (!this.ctx) return;
+    const uiOut = this.categoryOutputs.ui ?? this.categoryOutputs.master;
+    if (!uiOut) return;
+
+    const now = this.ctx.currentTime;
+    const notes = [880.0, 1318.51]; // A5 -> E6 bright race gate ping
+    for (let i = 0; i < notes.length; i++) {
+      const start = now + i * 0.045;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(notes[i]!, start);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(0.2, start + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.24);
+
+      osc.connect(gain);
+      gain.connect(uiOut);
+      osc.start(start);
+      osc.stop(start + 0.26);
+    }
+  }
+
+  public playCollectibleChime(): void {
+    if (!this.ctx) return;
+    const uiOut = this.categoryOutputs.ui ?? this.categoryOutputs.master;
+    if (!uiOut) return;
+
+    const now = this.ctx.currentTime;
+    const notes = [1046.5, 1318.51, 1567.98, 2093.0]; // C6-E6-G6-C7 shimmer arpeggio
+    for (let i = 0; i < notes.length; i++) {
+      const start = now + i * 0.055;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(notes[i]!, start);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(0.18, start + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.34);
+
+      osc.connect(gain);
+      gain.connect(uiOut);
+      osc.start(start);
+      osc.stop(start + 0.36);
+    }
+  }
+
   public dispose(): void {
     for (const handle of [...this.activeVoices.keys()]) {
       this.stop(handle);

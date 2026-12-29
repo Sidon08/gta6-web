@@ -385,7 +385,7 @@ export class RenderEngine implements IRenderEngine {
       await gpuRenderer.init();
 
       gpuRenderer.toneMapping = THREE.ACESFilmicToneMapping;
-      gpuRenderer.toneMappingExposure = 1.05;
+      gpuRenderer.toneMappingExposure = 1.12;
       gpuRenderer.shadowMap.enabled = this._graphicsSettings.shadowsEnabled;
       const effectiveDpr = this.computeEffectivePixelRatio();
       gpuRenderer.setPixelRatio(effectiveDpr);
@@ -442,7 +442,7 @@ export class RenderEngine implements IRenderEngine {
       });
 
       glRenderer.toneMapping = THREE.ACESFilmicToneMapping;
-      glRenderer.toneMappingExposure = 1.05;
+      glRenderer.toneMappingExposure = 1.12;
       glRenderer.outputColorSpace = THREE.SRGBColorSpace;
       glRenderer.shadowMap.enabled = this._graphicsSettings.shadowsEnabled;
       glRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -534,6 +534,14 @@ export class RenderEngine implements IRenderEngine {
 
   public startCameraTransition(request: CameraTransitionRequest): Promise<void> {
     return this.cameraController.startCameraTransition(request);
+  }
+
+  public setTitleOrbitMode(active: boolean, anchor?: Vec3): void {
+    this.cameraController.setTitleOrbitMode(active, anchor);
+  }
+
+  public setBaseFovOffset(deltaDeg: number): void {
+    this.cameraController.setBaseFovOffset(deltaDeg);
   }
 
   public sampleOceanSurface(
@@ -882,6 +890,8 @@ export class RenderEngine implements IRenderEngine {
       this._trianglesLastFrame = 0;
       return;
     }
+
+    this.renderer.toneMappingExposure = this.atmosphere.getTargetExposure();
 
     if (this.postProcessing && this._graphicsSettings.bloomEnabled) {
       try {

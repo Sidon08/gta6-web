@@ -9,14 +9,14 @@ const BRIDGE_Z_SPANS: readonly number[] = [-180, 0, 220];
 
 const MARKER_COLORS: Record<MinimapMarkerType, string> = {
   player: '#ffffff',
-  other_protagonist: '#ffb84d',
-  personal_vehicle: '#00f0ff',
-  police_unit: '#ff2e63',
-  police_helicopter: '#4da6ff',
-  safehouse: '#5dffb0',
-  club: '#ff6ec7',
-  mission: '#ffe66d',
-  waypoint: '#ff2e93',
+  other_protagonist: '#feb47b',
+  personal_vehicle: '#2dd4bf',
+  police_unit: '#ef4444',
+  police_helicopter: '#38bdf8',
+  safehouse: '#4ade80',
+  club: '#ff7e5f',
+  mission: '#fbbf24',
+  waypoint: '#ff7e5f',
 };
 
 /**
@@ -27,28 +27,28 @@ export function drawViceCityTerrainAndRoads(ctx: CanvasRenderingContext2D): void
   const half = WORLD_BOUNDS.HALF_SIZE_METERS;
   const shoreX = WORLD_BOUNDS.OCEAN_SHORELINE_X;
 
-  // Base city landmass
-  ctx.fillStyle = '#151829';
+  // Base city landmass (editorial slate)
+  ctx.fillStyle = '#181c24';
   ctx.fillRect(-half, -half, WORLD_BOUNDS.SIZE_METERS, WORLD_BOUNDS.SIZE_METERS);
 
   // Downtown darker urban blocks
-  ctx.fillStyle = '#1b1f36';
+  ctx.fillStyle = '#1d222c';
   ctx.fillRect(-half, -half, half - 140, WORLD_BOUNDS.SIZE_METERS);
 
-  // Vice Strip pastel/neon district
-  ctx.fillStyle = '#1c1733';
+  // Vice Strip coastal district
+  ctx.fillStyle = '#202531';
   ctx.fillRect(60, -half, 232, WORLD_BOUNDS.SIZE_METERS);
 
   // Ocean Beach sand strip
-  ctx.fillStyle = '#4a3d31';
+  ctx.fillStyle = '#473e33';
   ctx.fillRect(292, -half, shoreX - 292, WORLD_BOUNDS.SIZE_METERS);
 
   // Atlantic Ocean
-  ctx.fillStyle = '#082740';
+  ctx.fillStyle = '#0c2335';
   ctx.fillRect(shoreX, -half, half - shoreX, WORLD_BOUNDS.SIZE_METERS);
 
-  // Shoreline foam accent
-  ctx.strokeStyle = 'rgba(0, 240, 255, 0.45)';
+  // Shoreline coastal edge
+  ctx.strokeStyle = 'rgba(45, 212, 191, 0.45)';
   ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.moveTo(shoreX, -half);
@@ -56,15 +56,13 @@ export function drawViceCityTerrainAndRoads(ctx: CanvasRenderingContext2D): void
   ctx.stroke();
 
   // Canal / Bay separating Downtown and Vice Strip
-  ctx.fillStyle = '#09233a';
+  ctx.fillStyle = '#0b1e2e';
   ctx.fillRect(-140, -half, 200, WORLD_BOUNDS.SIZE_METERS);
 
   // Cross-streets (East-West)
-  ctx.fillStyle = '#2c324c';
+  ctx.fillStyle = '#323846';
   for (const z of ROAD_Z_LINES) {
-    // Downtown segment
     ctx.fillRect(-half, z - 8, half - 140, 16);
-    // Vice Strip segment
     ctx.fillRect(60, z - 8, 225, 16);
   }
 
@@ -74,8 +72,8 @@ export function drawViceCityTerrainAndRoads(ctx: CanvasRenderingContext2D): void
     ctx.fillRect(x - width / 2, -half, width, WORLD_BOUNDS.SIZE_METERS);
   }
 
-  // Ocean Drive neon center divider
-  ctx.strokeStyle = 'rgba(255, 46, 147, 0.4)';
+  // Ocean Drive center divider
+  ctx.strokeStyle = 'rgba(254, 180, 123, 0.42)';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(240, -half);
@@ -84,22 +82,22 @@ export function drawViceCityTerrainAndRoads(ctx: CanvasRenderingContext2D): void
 
   // Causeway Bridges across the canal
   for (const bz of BRIDGE_Z_SPANS) {
-    ctx.fillStyle = '#3c4364';
+    ctx.fillStyle = '#404759';
     ctx.fillRect(-148, bz - 11, 216, 22);
-    ctx.strokeStyle = 'rgba(0, 240, 255, 0.55)';
+    ctx.strokeStyle = 'rgba(254, 180, 123, 0.5)';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(-148, bz - 11, 216, 22);
   }
 
-  // Seamless interior footprints (Safehouse & Club Malibu)
-  ctx.fillStyle = 'rgba(93, 255, 176, 0.28)';
-  ctx.strokeStyle = '#5dffb0';
+  // Seamless interior footprints (Safehouse, Club Malibu, Ammu-Vice)
+  ctx.fillStyle = 'rgba(74, 222, 128, 0.25)';
+  ctx.strokeStyle = '#4ade80';
   ctx.lineWidth = 1.5;
   ctx.fillRect(202, -74, 26, 28);
   ctx.strokeRect(202, -74, 26, 28);
 
-  ctx.fillStyle = 'rgba(255, 110, 199, 0.28)';
-  ctx.strokeStyle = '#ff6ec7';
+  ctx.fillStyle = 'rgba(255, 126, 95, 0.25)';
+  ctx.strokeStyle = '#ff7e5f';
   ctx.fillRect(202, 96, 28, 30);
   ctx.strokeRect(202, 96, 28, 30);
 }
@@ -113,12 +111,12 @@ export function drawGpsRoute(
 ): void {
   if (route.length >= 2) {
     ctx.save();
-    ctx.strokeStyle = '#ff2e93';
+    ctx.strokeStyle = '#ff7e5f';
     ctx.lineWidth = lineWidth;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.shadowColor = '#ff2e93';
-    ctx.shadowBlur = 8;
+    ctx.shadowColor = '#feb47b';
+    ctx.shadowBlur = 6;
     ctx.beginPath();
     const first = route[0]!;
     ctx.moveTo(first.x, first.z);
@@ -133,7 +131,7 @@ export function drawGpsRoute(
 
   if (waypoint) {
     ctx.save();
-    ctx.strokeStyle = 'rgba(255, 46, 147, 0.65)';
+    ctx.strokeStyle = 'rgba(255, 126, 95, 0.72)';
     ctx.lineWidth = Math.max(1.5, lineWidth * 0.7);
     ctx.setLineDash([6, 6]);
     ctx.beginPath();

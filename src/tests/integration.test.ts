@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AssetId } from '../core/contracts/index.js';
+import type { AssetId, MissionId } from '../core/contracts/index.js';
 import { GameRuntime } from '../main.js';
-import { STUNT_JUMPS } from '../world/index.js';
+import { COLLECTIBLES, STUNT_JUMPS } from '../world/index.js';
 
 describe('Project Leonida Full Integration', () => {
   let runtime: GameRuntime | null = null;
@@ -273,5 +273,128 @@ describe('Project Leonida Full Integration', () => {
     );
     expect(stolen).not.toBeNull();
     expect(runtime.gameplay.protagonists.getActiveVehicleHandle()).toBe(stolen!.handle);
+  });
+
+  it('completes street races, Vice Flamingo collectibles, sandbox services, and stats save/load roundtrip', async () => {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+        clear: () => {
+          store.clear();
+        },
+      },
+    });
+
+    try {
+      runtime = new GameRuntime({ preferWebGPU: false, preferWorkers: false });
+      await runtime.init();
+
+      // Headless dummy-canvas boot bypasses the interactive Title Screen overlay
+      expect(runtime.ui.isTitleScreenVisible()).toBe(false);
+
+      // 10 Vice Flamingos: pickup grants +$1,000 and rejects duplicates
+      expect(COLLECTIBLES.length).toBe(10);
+      const firstFlamingo = COLLECTIBLES[0]!;
+      const cashBeforeFlamingo = runtime.gameplay.getActiveProtagonist().cash;
+      expect(runtime.gameplay.collectFlamingo(firstFlamingo.id)).toBe(true);
+      expect(runtime.gameplay.collectFlamingo(firstFlamingo.id)).toBe(false);
+      expect(runtime.gameplay.getActiveProtagonist().cash).toBe(cashBeforeFlamingo + 1000);
+
+      // Sandbox services: armor, bribe authorities, mechanic delivery, fast travel, AI density, 6th contract
+      const armorRes = runtime.gameplay.buyBodyArmor(300);
+      expect(armorRes.ok).toBe(true);
+      expect(runtime.gameplay.getActiveProtagonist().armor).toBe(100);
+
+      runtime.ai.setWantedLevelDebug(3);
+      expect(runtime.ai.getWantedState().level).toBe(3);
+      const bribeRes = runtime.gameplay.bribeAuthorities(500);
+      expect(bribeRes.ok).toBe(true);
+      expect(runtime.ai.getWantedState().level).toBe(0);
+      // Flush pending eventBus events (e.g. wanted:changed) before measuring race cash payout
+      runtime.stepFixed(1 / 60);
+
+      const mechRes = runtime.gameplay.requestMechanicDelivery({ x: 258, y: 2.8, z: 12 }, 0);
+      expect(mechRes.ok).toBe(true);
+
+      expect(runtime.gameplay.fastTravelTo({ x: -240, y: 3.1, z: -20 })).toBe(true);
+      expect(Math.hypot(runtime.gameplay.getActiveProtagonist().position.x - -240, runtime.gameplay.getActiveProtagonist().position.z - -20)).toBeLessThan(3);
+
+      runtime.ai.setDensityScales(0.8, 0.7);
+      const contracts = runtime.gameplay.getAllContracts();
+      expect(contracts.some((c) => c.missionId === 'police_survival_challenge')).toBe(true);
+      expect(runtime.gameplay.launchContract('police_survival_challenge' as MissionId)).toBe(true);
+
+      // Street Race: drive through all checkpoints of Ocean Drive Neon Sprint and verify payout + bestTime
+      const raceCatalog = runtime.gameplay.getAvailableRaces();
+      expect(raceCatalog.length).toBe(3);
+      expect(runtime.gameplay.startRace('ocean_drive_sprint')).toBe(true);
+      const raceEvents: string[] = [];
+      const unsub = runtime.gameplay.onRaceEvent((ev) => raceEvents.push(ev.event));
+      const cashBeforeRace = runtime.gameplay.getActiveProtagonist().cash;
+
+      for (let step = 0; step < 30; step++) {
+        const activeRace = runtime.gameplay.getActiveRace();
+        if (!activeRace) break;
+        runtime.gameplay.fastTravelTo({
+          x: activeRace.currentCheckpoint.x,
+          y: activeRace.currentCheckpoint.y + 1.0,
+          z: activeRace.currentCheckpoint.z,
+        });
+        runtime.stepFixed(1 / 60);
+      }
+      unsub();
+
+      expect(runtime.gameplay.getActiveRace()).toBeNull();
+      expect(raceEvents).toContain('checkpoint');
+      expect(raceEvents).toContain('completed');
+      expect(runtime.gameplay.getActiveProtagonist().cash).toBe(cashBeforeRace + 3500);
+
+      // Record stats & verify save/load roundtrip across runtimes
+      runtime.gameplay.recordDistanceDriven(1500);
+      runtime.gameplay.recordCarStolen();
+      runtime.gameplay.recordWantedLevel(4);
+
+      const statsBeforeSave = runtime.gameplay.getPlayerStats();
+      expect(statsBeforeSave.racesWon).toBe(1);
+      expect(statsBeforeSave.collectiblesFound).toBe(1);
+      expect(statsBeforeSave.carsStolen).toBeGreaterThanOrEqual(1);
+      expect(statsBeforeSave.distanceDrivenKm).toBeCloseTo(1.5, 2);
+      expect(statsBeforeSave.highestWantedSurvived).toBeGreaterThanOrEqual(4);
+      expect(statsBeforeSave.bestRaceTimes['ocean_drive_sprint']).toBeGreaterThan(0);
+
+      await runtime.gameplay.saveToLocalOrCloud();
+      runtime.dispose();
+      runtime = null;
+
+      const reloaded = new GameRuntime({ preferWebGPU: false, preferWorkers: false });
+      runtime = reloaded;
+      await reloaded.init();
+
+      const statsAfterLoad = reloaded.gameplay.getPlayerStats();
+      expect(statsAfterLoad.racesWon).toBe(1);
+      expect(statsAfterLoad.collectiblesFound).toBe(1);
+      expect(statsAfterLoad.carsStolen).toBe(statsBeforeSave.carsStolen);
+      expect(statsAfterLoad.distanceDrivenKm).toBeCloseTo(1.5, 2);
+      expect(statsAfterLoad.highestWantedSurvived).toBe(statsBeforeSave.highestWantedSurvived);
+      expect(statsAfterLoad.bestRaceTimes['ocean_drive_sprint']).toBeCloseTo(
+        statsBeforeSave.bestRaceTimes['ocean_drive_sprint']!,
+        4
+      );
+      expect(reloaded.gameplay.getCollectedFlamingos()).toContain(firstFlamingo.id);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: prevStorage,
+      });
+    }
   });
 });

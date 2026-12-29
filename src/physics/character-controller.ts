@@ -287,6 +287,39 @@ export class PhysicsCharacterController {
     this.locomotion = this.waterSubmersion > 0.5 ? 'swimming' : 'idle';
   }
 
+  teleport(position: Vec3, groundY: number): void {
+    if (this.locomotion === 'ragdoll' && this.rapier !== null && this.rapierBody !== null) {
+      this.rapierBody.setBodyType(this.rapier.RigidBodyType.KinematicPositionBased, true);
+      this.rapierBody.setEnabledRotations(false, false, false, true);
+      quatFromYaw(this.yawRad, this.rot);
+      this.rapierBody.setRotation(this.rot, true);
+    }
+
+    this.pos.x = position.x;
+    this.pos.y = Math.max(position.y, groundY + 1.15);
+    this.pos.z = position.z;
+    this.vel.x = 0;
+    this.vel.y = 0;
+    this.vel.z = 0;
+    this.prevVel.x = 0;
+    this.prevVel.y = 0;
+    this.prevVel.z = 0;
+    this.isGrounded = false;
+    this.mantleElapsed = 0;
+    this.ragdollElapsed = 0;
+    this.ragdollSettledTime = 0;
+    if (this.locomotion !== 'in_vehicle') {
+      this.locomotion = 'idle';
+    }
+
+    if (this.rapierBody !== null) {
+      this.rapierBody.setTranslation(this.pos, true);
+      this.rapierBody.setNextKinematicTranslation(this.pos);
+      this.rapierBody.setLinvel(this.vel, true);
+      this.rapierBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    }
+  }
+
   mountInVehicle(vehicle: VehicleHandle, seatIndex: number): void {
     this.activeVehicle = vehicle;
     this.activeSeatIndex = seatIndex;

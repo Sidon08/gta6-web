@@ -263,6 +263,19 @@ export class PhysicsSimulationCore {
     return vehicle.getTelemetry();
   }
 
+  teleportVehicle(
+    handle: VehicleHandle,
+    position: Vec3,
+    rotation: Quat = { x: 0, y: 0, z: 0, w: 1 }
+  ): VehicleRuntimeTelemetry | null {
+    const vehicle = this.vehicles.get(handle);
+    if (!vehicle) return null;
+    const groundY = this.heightWater.getGroundHeight(position.x, position.z);
+    vehicle.teleport(position, rotation, groundY);
+    this.world?.updateSceneQueries();
+    return vehicle.getTelemetry();
+  }
+
   getVehicleTelemetry(handle: VehicleHandle): VehicleRuntimeTelemetry | null {
     return this.vehicles.get(handle)?.getTelemetry() ?? null;
   }
@@ -333,6 +346,15 @@ export class PhysicsSimulationCore {
 
   recoverFromRagdoll(handle: CharacterHandle): void {
     this.characters.get(handle)?.recoverFromRagdoll();
+  }
+
+  teleportCharacter(handle: CharacterHandle, position: Vec3): CharacterStateSnapshot | null {
+    const charCtrl = this.characters.get(handle);
+    if (!charCtrl) return null;
+    const groundY = this.heightWater.getGroundHeight(position.x, position.z);
+    charCtrl.teleport(position, groundY);
+    this.world?.updateSceneQueries();
+    return charCtrl.getStateSnapshot();
   }
 
   mountCharacterInVehicle(

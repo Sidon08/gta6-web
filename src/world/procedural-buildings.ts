@@ -465,17 +465,20 @@ export function createTrafficLightMesh(activePhase: 'green' | 'yellow' | 'red' =
     metalness: 0.8,
   });
 
-  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 6.2, 8), steelMat);
-  post.position.y = 3.1;
-  group.add(post);
-
-  const arm = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.16, 0.16), steelMat);
-  arm.position.set(2.5, 5.9, 0);
-  group.add(arm);
-
-  const housing = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.45, 0.45), steelMat);
-  housing.position.set(4.2, 5.4, 0);
-  group.add(housing);
+  const postGeo = new THREE.CylinderGeometry(0.12, 0.16, 6.2, 8);
+  postGeo.translate(0, 3.1, 0);
+  const armGeo = new THREE.BoxGeometry(5.2, 0.16, 0.16);
+  armGeo.translate(2.5, 5.9, 0);
+  const housingGeo = new THREE.BoxGeometry(0.55, 1.45, 0.45);
+  housingGeo.translate(4.2, 5.4, 0);
+  const frameMesh = new THREE.Mesh(
+    mergeSimpleBufferGeometries([postGeo, armGeo, housingGeo]),
+    steelMat
+  );
+  postGeo.dispose();
+  armGeo.dispose();
+  housingGeo.dispose();
+  group.add(frameMesh);
 
   const makeLens = (
     name: 'light_red' | 'light_yellow' | 'light_green',

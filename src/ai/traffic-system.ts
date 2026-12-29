@@ -78,10 +78,12 @@ const CIVILIAN_VEHICLE_CLASSES: readonly VehicleClass[] = [
 export class TrafficSystem {
   private readonly roadGraph: RoadGraph;
   private readonly rng: SeededRng;
-  private readonly maxVehicles: number;
+  private readonly baseMaxVehicles: number;
+  private readonly pool: TrafficAgent[] = [];
   private readonly agents: TrafficAgent[] = [];
   private readonly snapshots: TrafficVehicleSnapshot[] = [];
   private readonly renderSnapshots: TrafficRenderSnapshot[] = [];
+  private densityScale = 1.0;
 
   private playerPos: Vec3 = { x: 262, y: 2, z: 22 };
   private playerVel: Vec3 = { x: 0, y: 0, z: 0 };
@@ -94,7 +96,7 @@ export class TrafficSystem {
     seed: number = 0x74726166
   ) {
     this.roadGraph = roadGraph;
-    this.maxVehicles = Math.max(1, maxVehicles);
+    this.baseMaxVehicles = Math.max(1, maxVehicles);
     this.rng = new SeededRng(seed);
   }
 
@@ -108,7 +110,16 @@ export class TrafficSystem {
     return count;
   }
 
+  public setDensityScale(scale: number): void {
+    const safeScale = Number.isFinite(scale) ? scale : 1.0;
+    this.densityScale = clamp(safeScale, 0.25, 1.5);
+    if (this.pool.length > 0) {
+      this.applyActiveTargetCount();
+    }
+  }
+
   public init(): void {
+    this.pool.length = 0;
     this.agents.length = 0;
     this.snapshots.length = 0;
     this.renderSnapshots.length = 0;
@@ -116,6 +127,35 @@ export class TrafficSystem {
     const allEdges = this.roadGraph.getAllEdges();
     if (allEdges.length === 0) return;
 
+    this.applyActiveTargetCount();
+  }
+
+  private applyActiveTargetCount(): void {
+    const allEdges = this.roadGraph.getAllEdges();
+    if (allEdges.length === 0) return;
+
+    const targetCount = Math.min(
+      allEdges.length,
+      Math.max(1, Math.round(this.baseMaxVehicles * this.densityScale))
+    );
+
+    if (this.pool.length < targetCount) {
+      this.populatePoolUpTo(targetCount, allEdges);
+    }
+
+    this.agents.length = 0;
+    this.snapshots.length = 0;
+    this.renderSnapshots.length = 0;
+
+    for (let i = 0; i < targetCount; i++) {
+      const agent = this.pool[i]!;
+      this.agents.push(agent);
+      this.snapshots.push(agent.snapshot);
+      this.renderSnapshots.push(agent.renderSnapshot);
+    }
+  }
+
+  private populatePoolUpTo(targetCount: number, allEdges: readonly RoadEdge[]): void {
     // Prioritize Ocean Drive / Vice Strip edges near spawn (X ~ 262, Z in [-192, +192])
     const oceanDriveEdges: RoadEdge[] = [];
     for (let i = 0; i < allEdges.length; i++) {
@@ -130,14 +170,17 @@ export class TrafficSystem {
       }
     }
 
-    const count = Math.min(this.maxVehicles, allEdges.length);
-    const viceStripPriorityCount = Math.min(10, Math.floor(count * 0.3), oceanDriveEdges.length);
+    const viceStripPriorityCount = Math.min(
+      10,
+      Math.floor(this.baseMaxVehicles * 0.3),
+      oceanDriveEdges.length
+    );
 
-    for (let i = 0; i < count; i++) {
+    for (let i = this.pool.length; i < targetCount; i++) {
       const edge =
         i < viceStripPriorityCount
           ? oceanDriveEdges[i % oceanDriveEdges.length]!
-          : allEdges[Math.floor((i * allEdges.length) / count)]!;
+          : allEdges[Math.floor((i * allEdges.length) / targetCount)]!;
 
       const laneIndex = i % Math.max(1, edge.laneCount);
       const progressMeters =
@@ -182,9 +225,7 @@ export class TrafficSystem {
         renderSnapshot: renderSnap,
       };
       this.syncAgentTransform(agent, edge);
-      this.agents.push(agent);
-      this.snapshots.push(agent.snapshot);
-      this.renderSnapshots.push(renderSnap);
+      this.pool.push(agent);
     }
   }
 
@@ -423,6 +464,7 @@ export class TrafficSystem {
   }
 
   public dispose(): void {
+    this.pool.length = 0;
     this.agents.length = 0;
     this.snapshots.length = 0;
     this.renderSnapshots.length = 0;

@@ -115,6 +115,12 @@ export type PhysicsWorkerRequest =
   | { readonly type: 'setVehicleBoost'; readonly handle: VehicleHandle; readonly active: boolean }
   | { readonly type: 'repairVehicle'; readonly handle: VehicleHandle }
   | {
+      readonly type: 'vehicle:teleport';
+      readonly handle: VehicleHandle;
+      readonly position: Vec3;
+      readonly rotation?: Quat;
+    }
+  | {
       readonly type: 'createCharacter';
       readonly requestId: number;
       readonly entityId: EntityId;
@@ -128,6 +134,11 @@ export type PhysicsWorkerRequest =
   | { readonly type: 'setCharacterInput'; readonly handle: CharacterHandle; readonly input: CharacterInput }
   | { readonly type: 'triggerRagdoll'; readonly handle: CharacterHandle; readonly impulse: Vec3 }
   | { readonly type: 'recoverFromRagdoll'; readonly handle: CharacterHandle }
+  | {
+      readonly type: 'character:teleport';
+      readonly handle: CharacterHandle;
+      readonly position: Vec3;
+    }
   | {
       readonly type: 'mountCharacter';
       readonly character: CharacterHandle;
@@ -203,4 +214,5 @@ export type PhysicsWorkerResponse =
     }
   | { readonly type: 'raycast:result'; readonly requestId: number; readonly hit: RaycastHit }
   | { readonly type: 'vehicle:telemetry'; readonly telemetry: VehicleRuntimeTelemetry }
+  | { readonly type: 'character:state'; readonly state: CharacterStateSnapshot }
   | { readonly type: 'step:done'; readonly output: PhysicsStepOutput };

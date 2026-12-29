@@ -16,8 +16,8 @@ export type { QuadtreeNode } from './quadtree.js';
 
 export { SeamlessInteriorManager } from './interiors.js';
 
-export { STUNT_JUMPS, ViceLandmarksAndCoast } from './landmarks.js';
-export type { StuntJumpSpec } from './landmarks.js';
+export { COLLECTIBLES, STUNT_JUMPS, ViceLandmarksAndCoast } from './landmarks.js';
+export type { CollectibleSpec, StuntJumpSpec } from './landmarks.js';
 
 export {
   HEIGHT_WATER_GRID,
@@ -42,6 +42,8 @@ export {
   ProceduralMaterialPalette,
   ProceduralNeonSignTextureFactory,
   ProceduralPBRTextureFactory,
+  createGroundContactShadowTexture,
+  createLicensePlateTexture,
   createSeededRng,
   generateNeonSignTexture,
   generateProceduralPBRTextures,
@@ -90,6 +92,7 @@ export {
 } from './procedural-vehicles.js';
 export type {
   CharacterArchetype,
+  ProceduralCharacterMeshOptions,
   ProceduralVehicleMeshOptions,
 } from './procedural-vehicles.js';
 

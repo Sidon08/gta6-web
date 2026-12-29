@@ -74,11 +74,14 @@ const BASE_PED_ENTITY_ID = 20000;
 export class CrowdSystem {
   private readonly roadGraph: RoadGraph;
   private readonly rng: SeededRng;
-  private readonly maxPedestrians: number;
+  private readonly baseMaxPedestrians: number;
+  private readonly pool: PedestrianAgent[] = [];
   private readonly agents: PedestrianAgent[] = [];
   private readonly snapshots: PedestrianSnapshot[] = [];
   private readonly renderSnapshots: PedestrianRenderSnapshot[] = [];
   private readonly sidewalkEdges: RoadEdge[] = [];
+  private readonly oceanDriveSidewalks: RoadEdge[] = [];
+  private densityScale = 1.0;
 
   private weather: WeatherType = 'clear';
   private playerPos: Vec3 = { x: 262, y: 2, z: 22 };
@@ -91,7 +94,7 @@ export class CrowdSystem {
     seed: number = 0x63726f77
   ) {
     this.roadGraph = roadGraph;
-    this.maxPedestrians = Math.max(1, maxPedestrians);
+    this.baseMaxPedestrians = Math.max(1, maxPedestrians);
     this.rng = new SeededRng(seed);
   }
 
@@ -99,15 +102,23 @@ export class CrowdSystem {
     return this.agents.length;
   }
 
+  public setDensityScale(scale: number): void {
+    const safeScale = Number.isFinite(scale) ? scale : 1.0;
+    this.densityScale = clamp(safeScale, 0.25, 1.5);
+    if (this.pool.length > 0) {
+      this.applyActiveTargetCount();
+    }
+  }
+
   public init(): void {
+    this.pool.length = 0;
     this.agents.length = 0;
     this.snapshots.length = 0;
     this.renderSnapshots.length = 0;
     this.sidewalkEdges.length = 0;
+    this.oceanDriveSidewalks.length = 0;
 
     const allEdges = this.roadGraph.getAllEdges();
-    const oceanDriveSidewalks: RoadEdge[] = [];
-
     for (let i = 0; i < allEdges.length; i++) {
       const edge = allEdges[i]!;
       if (edge.isBridge) continue;
@@ -119,21 +130,48 @@ export class CrowdSystem {
       const midX = (from.position.x + to.position.x) * 0.5;
       const midZ = (from.position.z + to.position.z) * 0.5;
       if (midX >= 190 && midX <= 280 && Math.abs(midZ) <= 220) {
-        oceanDriveSidewalks.push(edge);
+        this.oceanDriveSidewalks.push(edge);
       }
     }
     if (this.sidewalkEdges.length === 0) return;
 
+    this.applyActiveTargetCount();
+  }
+
+  private applyActiveTargetCount(): void {
+    if (this.sidewalkEdges.length === 0) return;
+    const targetCount = Math.max(1, Math.round(this.baseMaxPedestrians * this.densityScale));
+    if (this.pool.length < targetCount) {
+      this.populatePoolUpTo(targetCount);
+    }
+
+    this.agents.length = 0;
+    this.snapshots.length = 0;
+    this.renderSnapshots.length = 0;
+
+    const isRaining = this.weather === 'storm_rain';
+    for (let i = 0; i < targetCount; i++) {
+      const agent = this.pool[i]!;
+      if (isRaining && agent.state !== 'fleeing' && agent.state !== 'ragdolled' && agent.state !== 'seeking_shelter') {
+        this.enterShelterState(agent);
+      }
+      this.agents.push(agent);
+      this.snapshots.push(agent.snapshot);
+      this.renderSnapshots.push(agent.renderSnapshot);
+    }
+  }
+
+  private populatePoolUpTo(targetCount: number): void {
     const oceanPriorityCount = Math.min(
       18,
-      Math.floor(this.maxPedestrians * 0.35),
-      oceanDriveSidewalks.length > 0 ? this.maxPedestrians : 0
+      Math.floor(this.baseMaxPedestrians * 0.35),
+      this.oceanDriveSidewalks.length > 0 ? this.baseMaxPedestrians : 0
     );
 
-    for (let i = 0; i < this.maxPedestrians; i++) {
+    for (let i = this.pool.length; i < targetCount; i++) {
       const edge =
         i < oceanPriorityCount
-          ? oceanDriveSidewalks[i % oceanDriveSidewalks.length]!
+          ? this.oceanDriveSidewalks[i % this.oceanDriveSidewalks.length]!
           : this.sidewalkEdges[(i * 7) % this.sidewalkEdges.length]!;
       const entityId = asEntityId(BASE_PED_ENTITY_ID + i);
       const pos = { x: 0, y: 2, z: 0 };
@@ -183,9 +221,7 @@ export class CrowdSystem {
       };
 
       this.syncSidewalkPosition(agent, edge);
-      this.agents.push(agent);
-      this.snapshots.push(agent.snapshot);
-      this.renderSnapshots.push(renderSnap);
+      this.pool.push(agent);
     }
   }
 
@@ -388,10 +424,12 @@ export class CrowdSystem {
   }
 
   public dispose(): void {
+    this.pool.length = 0;
     this.agents.length = 0;
     this.snapshots.length = 0;
     this.renderSnapshots.length = 0;
     this.sidewalkEdges.length = 0;
+    this.oceanDriveSidewalks.length = 0;
   }
 
   private syncRenderSnapshot(agent: PedestrianAgent): void {

@@ -149,6 +149,18 @@ async function handleMessage(
       break;
     }
 
+    case 'vehicle:teleport': {
+      if (core === null) return;
+      const telemetry = core.teleportVehicle(msg.handle, msg.position, msg.rotation);
+      if (telemetry !== null) {
+        sendResponse(scope, {
+          type: 'vehicle:telemetry',
+          telemetry,
+        });
+      }
+      break;
+    }
+
     case 'createCharacter': {
       if (core === null) return;
       const bodyHandle = core.createCharacter(
@@ -185,6 +197,18 @@ async function handleMessage(
 
     case 'recoverFromRagdoll': {
       core?.recoverFromRagdoll(msg.handle);
+      break;
+    }
+
+    case 'character:teleport': {
+      if (core === null) return;
+      const state = core.teleportCharacter(msg.handle, msg.position);
+      if (state !== null) {
+        sendResponse(scope, {
+          type: 'character:state',
+          state,
+        });
+      }
       break;
     }
 

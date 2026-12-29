@@ -4,8 +4,8 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
-export const SELECTIVE_BLOOM_THRESHOLD = 1.05;
-export const SELECTIVE_BLOOM_STRENGTH = 0.68;
+export const SELECTIVE_BLOOM_THRESHOLD = 1.15;
+export const SELECTIVE_BLOOM_STRENGTH = 0.45;
 export const SELECTIVE_BLOOM_RADIUS = 0.42;
 
 export interface PostProcessingPipeline {

@@ -25,6 +25,10 @@ export type AIWorkerCommand =
   | WorkerMessageEnvelope<'notify_gunshot', { readonly origin: Vec3; readonly radiusMeters: number }>
   | WorkerMessageEnvelope<'clear_wanted', null>
   | WorkerMessageEnvelope<'set_wanted_debug', { readonly level: WantedLevel }>
+  | WorkerMessageEnvelope<
+      'set_density',
+      { readonly trafficScale: number; readonly pedestrianScale: number }
+    >
   | WorkerMessageEnvelope<'dispose', null>;
 
 export type AIWorkerEvent =
@@ -115,6 +119,13 @@ export function createAIWorkerRuntime(seed?: number): AIWorkerRuntime {
         }
         case 'set_wanted_debug': {
           system.setWantedLevelDebug(message.payload.level);
+          return null;
+        }
+        case 'set_density': {
+          system.setDensityScales(
+            message.payload.trafficScale,
+            message.payload.pedestrianScale
+          );
           return null;
         }
         case 'dispose': {

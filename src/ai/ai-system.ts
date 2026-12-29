@@ -192,6 +192,20 @@ export class AISystem implements IAISystem {
     }
   }
 
+  public setDensityScales(trafficScale: number, pedestrianScale: number): void {
+    this.traffic.setDensityScale(trafficScale);
+    this.crowd.setDensityScale(pedestrianScale);
+
+    if (this.worker) {
+      this.worker.postMessage({
+        channel: 'ai',
+        kind: 'set_density',
+        tick: this.tickCounter,
+        payload: { trafficScale, pedestrianScale },
+      });
+    }
+  }
+
   public getWantedState(): WantedState {
     return this.wanted.getWantedState();
   }

@@ -10,6 +10,25 @@ import type { IPhysicsSystem, Vec3 } from '../core/contracts/index.js';
 import { createNeonSignMesh, mergeSimpleBufferGeometries } from './procedural-buildings.js';
 import { createSeededRng, ProceduralMaterialPalette } from './procedural-textures.js';
 
+export interface CollectibleSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly position: Vec3;
+}
+
+export const COLLECTIBLES: readonly CollectibleSpec[] = [
+  { id: 'flamingo_pier_end', name: 'Vice Star Pier Tip', position: { x: 372, y: 2.7, z: -24 } },
+  { id: 'flamingo_beach_north', name: 'North Beach Dunes', position: { x: 322, y: 1.5, z: -180 } },
+  { id: 'flamingo_beach_south', name: 'South Beach Lifeguard Cove', position: { x: 324, y: 1.5, z: 195 } },
+  { id: 'flamingo_safehouse_alley', name: 'Ocean View Alley', position: { x: 235, y: 2.2, z: 72 } },
+  { id: 'flamingo_malibu_terrace', name: 'Club Malibu Terrace', position: { x: 236, y: 2.2, z: -122 } },
+  { id: 'flamingo_ammu_lot', name: 'Ammu-Vice Garage Corner', position: { x: 234, y: 2.2, z: 148 } },
+  { id: 'flamingo_causeway_overlook', name: 'Biscayne Causeway Overlook', position: { x: -40, y: 8.7, z: 14 } },
+  { id: 'flamingo_west_strip', name: 'West Strip Palm Plaza', position: { x: 112, y: 2.2, z: -48 } },
+  { id: 'flamingo_downtown_plaza', name: 'Downtown Skyscraper Plaza', position: { x: -265, y: 2.2, z: -85 } },
+  { id: 'flamingo_marina_dock', name: 'Downtown Marina Seawall', position: { x: -148, y: 2.2, z: 110 } },
+] as const;
+
 export interface StuntJumpSpec {
   readonly id: string;
   readonly name: string;
@@ -149,6 +168,19 @@ export class ViceLandmarksAndCoast {
   private readonly seagullInstanced: THREE.InstancedMesh;
   private readonly rampBodyInstanced: THREE.InstancedMesh;
   private readonly rampNeonInstanced: THREE.InstancedMesh;
+
+  // South Beach street furniture (3 InstancedMesh draw calls) & 10 Glowing Vice Flamingos (1 draw call)
+  private readonly cafeUmbrellaInstanced: THREE.InstancedMesh;
+  private readonly cafeTableInstanced: THREE.InstancedMesh;
+  private readonly streetFurnitureInstanced: THREE.InstancedMesh;
+  private readonly flamingoInstanced: THREE.InstancedMesh;
+  private readonly collectedFlamingos = new Set<string>();
+
+  // Active Street Race Checkpoint visuals (hidden when currentPos === null)
+  private readonly raceRingMesh: THREE.Mesh;
+  private readonly raceColumnMesh: THREE.Mesh;
+  private readonly raceArrowMesh: THREE.Mesh;
+  private raceCheckpointPos: Vec3 | null = null;
 
   private readonly boatTracks: BoatTrack[] = [];
   private readonly gullTracks: GullTrack[] = [];
@@ -341,13 +373,169 @@ export class ViceLandmarksAndCoast {
     this.rampBodyInstanced.instanceMatrix.needsUpdate = true;
     this.rampNeonInstanced.instanceMatrix.needsUpdate = true;
 
+    // 6. South Beach Sidewalk Street Furniture (3 InstancedMesh draw calls: cafe umbrellas, tables, hydrants/planters)
+    const cafeUmbrellaTop = new THREE.ConeGeometry(1.35, 0.55, 8);
+    cafeUmbrellaTop.translate(0, 2.35, 0);
+    const cafePole = new THREE.CylinderGeometry(0.04, 0.04, 2.3, 6);
+    cafePole.translate(0, 1.15, 0);
+    this.cafeUmbrellaInstanced = new THREE.InstancedMesh(
+      mergeSimpleBufferGeometries([cafeUmbrellaTop, cafePole]),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }),
+      32
+    );
+    cafeUmbrellaTop.dispose();
+    cafePole.dispose();
+    this.cafeUmbrellaInstanced.frustumCulled = false;
+
+    const tableTop = new THREE.CylinderGeometry(0.55, 0.55, 0.08, 10);
+    tableTop.translate(0, 0.78, 0);
+    const tableLeg = new THREE.CylinderGeometry(0.05, 0.25, 0.78, 8);
+    tableLeg.translate(0, 0.39, 0);
+    this.cafeTableInstanced = new THREE.InstancedMesh(
+      mergeSimpleBufferGeometries([tableTop, tableLeg]),
+      new THREE.MeshStandardMaterial({ color: 0xe6dfd3, roughness: 0.5, metalness: 0.2 }),
+      32
+    );
+    tableTop.dispose();
+    tableLeg.dispose();
+    this.cafeTableInstanced.frustumCulled = false;
+
+    // Concrete palm planters + fire hydrants merged into 1 instanced street-furniture mesh
+    const planterBox = new THREE.BoxGeometry(1.4, 0.55, 1.4);
+    planterBox.translate(0, 0.275, 0);
+    const hydrantBody = new THREE.CylinderGeometry(0.14, 0.17, 0.72, 8);
+    hydrantBody.translate(1.2, 0.36, 0);
+    this.streetFurnitureInstanced = new THREE.InstancedMesh(
+      mergeSimpleBufferGeometries([planterBox, hydrantBody]),
+      new THREE.MeshStandardMaterial({ color: 0xc2b8aa, roughness: 0.75 }),
+      32
+    );
+    planterBox.dispose();
+    hydrantBody.dispose();
+    this.streetFurnitureInstanced.frustumCulled = false;
+
+    let cafeCount = 0;
+    let furnCount = 0;
+    const cafeColors = [0xff7e5f, 0x2dd4bf, 0xfbbf24, 0xf472b6];
+    for (let z = -170; z <= 170; z += 28) {
+      if (Math.abs(z) < 16 || Math.abs(z - 48) < 16 || Math.abs(z + 96) < 16 || Math.abs(z - 124) < 16) {
+        continue;
+      }
+      if (cafeCount < 32) {
+        this.dummy.position.set(245.5, 2.16, z);
+        this.dummy.rotation.set(0, z * 0.2, 0);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        this.cafeUmbrellaInstanced.setMatrixAt(cafeCount, this.dummy.matrix);
+        tmpColor.setHex(cafeColors[cafeCount % cafeColors.length] ?? 0xff7e5f);
+        this.cafeUmbrellaInstanced.setColorAt(cafeCount, tmpColor);
+        this.cafeTableInstanced.setMatrixAt(cafeCount, this.dummy.matrix);
+        cafeCount++;
+      }
+      if (furnCount < 32) {
+        this.dummy.position.set(249.2, 2.16, z + 10);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        this.streetFurnitureInstanced.setMatrixAt(furnCount, this.dummy.matrix);
+        furnCount++;
+      }
+    }
+    this.cafeUmbrellaInstanced.count = cafeCount;
+    this.cafeTableInstanced.count = cafeCount;
+    this.streetFurnitureInstanced.count = furnCount;
+    this.cafeUmbrellaInstanced.instanceMatrix.needsUpdate = true;
+    if (this.cafeUmbrellaInstanced.instanceColor) {
+      this.cafeUmbrellaInstanced.instanceColor.needsUpdate = true;
+    }
+    this.cafeTableInstanced.instanceMatrix.needsUpdate = true;
+    this.streetFurnitureInstanced.instanceMatrix.needsUpdate = true;
+
+    // 7. 10 Hidden Glowing Vice Flamingos (1 animated InstancedMesh draw call)
+    const flamLegL = new THREE.CylinderGeometry(0.03, 0.03, 0.8, 6);
+    flamLegL.translate(-0.08, 0.4, 0);
+    const flamLegR = new THREE.CylinderGeometry(0.03, 0.03, 0.8, 6);
+    flamLegR.translate(0.08, 0.4, 0);
+    const flamBody = new THREE.SphereGeometry(0.26, 10, 8);
+    flamBody.scale(0.85, 0.72, 1.35);
+    flamBody.translate(0, 0.88, 0);
+    const flamNeck = new THREE.CylinderGeometry(0.045, 0.06, 0.65, 6);
+    flamNeck.rotateX(0.32);
+    flamNeck.translate(0, 1.24, 0.24);
+    const flamHead = new THREE.SphereGeometry(0.11, 8, 6);
+    flamHead.translate(0, 1.54, 0.34);
+    const flamBeak = new THREE.ConeGeometry(0.055, 0.18, 6);
+    flamBeak.rotateX(Math.PI * 0.65);
+    flamBeak.translate(0, 1.5, 0.48);
+
+    const flamingoGeo = mergeSimpleBufferGeometries([
+      flamLegL,
+      flamLegR,
+      flamBody,
+      flamNeck,
+      flamHead,
+      flamBeak,
+    ]);
+    flamLegL.dispose();
+    flamLegR.dispose();
+    flamBody.dispose();
+    flamNeck.dispose();
+    flamHead.dispose();
+    flamBeak.dispose();
+
+    this.flamingoInstanced = new THREE.InstancedMesh(
+      flamingoGeo,
+      new THREE.MeshStandardMaterial({
+        color: 0xff3b9a,
+        emissive: 0xff2e97,
+        emissiveIntensity: 2.2,
+        roughness: 0.25,
+      }),
+      COLLECTIBLES.length
+    );
+    this.flamingoInstanced.count = COLLECTIBLES.length;
+    this.flamingoInstanced.frustumCulled = false;
+
+    // 8. Street Race Checkpoint Ring + Light Column + Directional Arrow (hidden when inactive)
+    this.raceRingMesh = new THREE.Mesh(
+      new THREE.TorusGeometry(6.5, 0.26, 12, 32),
+      new THREE.MeshBasicMaterial({ color: 0xff9e5e, transparent: true, opacity: 0.9 })
+    );
+    this.raceRingMesh.rotation.x = Math.PI * 0.5;
+    this.raceRingMesh.visible = false;
+
+    this.raceColumnMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(6.2, 6.2, 9.0, 24, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x2dd4bf,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    this.raceColumnMesh.visible = false;
+
+    this.raceArrowMesh = new THREE.Mesh(
+      new THREE.ConeGeometry(1.1, 2.6, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffb347 })
+    );
+    this.raceArrowMesh.visible = false;
+
     this.rootGroup.add(
       this.umbrellaInstanced,
       this.loungerInstanced,
       this.yachtInstanced,
       this.seagullInstanced,
       this.rampBodyInstanced,
-      this.rampNeonInstanced
+      this.rampNeonInstanced,
+      this.cafeUmbrellaInstanced,
+      this.cafeTableInstanced,
+      this.streetFurnitureInstanced,
+      this.flamingoInstanced,
+      this.raceRingMesh,
+      this.raceColumnMesh,
+      this.raceArrowMesh
     );
 
     this.update(0);
@@ -492,6 +680,65 @@ export class ViceLandmarksAndCoast {
     unitGeo.dispose();
   }
 
+  /** Hides collected Vice Flamingos via zero-scale without altering InstancedMesh.count (WebGPU safe). */
+  setCollectedFlamingos(ids: ReadonlySet<string>): void {
+    this.collectedFlamingos.clear();
+    for (const id of ids) {
+      this.collectedFlamingos.add(id);
+    }
+    this.updateFlamingoMatrices();
+  }
+
+  /** Displays or hides the glowing Street Race checkpoint ring & directional arrow. */
+  setRaceCheckpoint(currentPos: Vec3 | null, nextPos: Vec3 | null): void {
+    this.raceCheckpointPos = currentPos;
+    if (!currentPos) {
+      this.raceRingMesh.visible = false;
+      this.raceColumnMesh.visible = false;
+      this.raceArrowMesh.visible = false;
+      return;
+    }
+
+    this.raceRingMesh.visible = true;
+    this.raceColumnMesh.visible = true;
+    this.raceArrowMesh.visible = true;
+
+    this.raceRingMesh.position.set(currentPos.x, currentPos.y + 0.35, currentPos.z);
+    this.raceColumnMesh.position.set(currentPos.x, currentPos.y + 4.5, currentPos.z);
+    this.raceArrowMesh.position.set(currentPos.x, currentPos.y + 5.2, currentPos.z);
+
+    if (nextPos) {
+      const dx = nextPos.x - currentPos.x;
+      const dz = nextPos.z - currentPos.z;
+      const yaw = Math.atan2(dx, dz);
+      // ConeGeometry points +Y by default; rotate X by +PI/2 so tip points toward +Z, then rotate Y
+      this.raceArrowMesh.rotation.set(Math.PI * 0.5, yaw, 0, 'YXZ');
+    } else {
+      // Final finish checkpoint: point straight down
+      this.raceArrowMesh.rotation.set(Math.PI, 0, 0);
+    }
+  }
+
+  private updateFlamingoMatrices(): void {
+    for (let i = 0; i < COLLECTIBLES.length; i++) {
+      const item = COLLECTIBLES[i];
+      if (!item) continue;
+      if (this.collectedFlamingos.has(item.id)) {
+        this.dummy.position.set(item.position.x, item.position.y, item.position.z);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(0, 0, 0);
+      } else {
+        const bob = Math.sin(this.elapsedTime * 2.4 + i * 0.9) * 0.16;
+        this.dummy.position.set(item.position.x, item.position.y + bob, item.position.z);
+        this.dummy.rotation.set(0, this.elapsedTime * 1.4 + i * 0.7, 0);
+        this.dummy.scale.set(1.15, 1.15, 1.15);
+      }
+      this.dummy.updateMatrix();
+      this.flamingoInstanced.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.flamingoInstanced.instanceMatrix.needsUpdate = true;
+  }
+
   update(frameDt: number): void {
     this.elapsedTime += frameDt;
 
@@ -542,6 +789,15 @@ export class ViceLandmarksAndCoast {
       this.seagullInstanced.setMatrixAt(i, this.dummy.matrix);
     }
     this.seagullInstanced.instanceMatrix.needsUpdate = true;
+
+    // 4. Bob/Spin uncollected Vice Flamingos + pulse active race checkpoint
+    this.updateFlamingoMatrices();
+    if (this.raceCheckpointPos) {
+      this.raceArrowMesh.position.y =
+        this.raceCheckpointPos.y + 5.2 + Math.sin(this.elapsedTime * 3.5) * 0.4;
+      const pulse = 1 + Math.sin(this.elapsedTime * 4.0) * 0.04;
+      this.raceRingMesh.scale.set(pulse, pulse, 1);
+    }
   }
 
   dispose(): void {
@@ -557,6 +813,10 @@ export class ViceLandmarksAndCoast {
     this.seagullInstanced.dispose();
     this.rampBodyInstanced.dispose();
     this.rampNeonInstanced.dispose();
+    this.cafeUmbrellaInstanced.dispose();
+    this.cafeTableInstanced.dispose();
+    this.streetFurnitureInstanced.dispose();
+    this.flamingoInstanced.dispose();
     this.rootGroup.clear();
   }
 }

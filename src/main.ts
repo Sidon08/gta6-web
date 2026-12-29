@@ -8,6 +8,7 @@ import {
 import { AudioSystem } from './audio/index.js';
 import {
   PERFORMANCE_BUDGET,
+  type DistrictId,
   type EntityId,
   type GraphicsQuality,
   type GraphicsSettings,
@@ -26,14 +27,20 @@ import { ECSWorld, EventBus } from './core/ecs/index.js';
 import { RenderEngine } from './engine/index.js';
 import { GameplaySystem, WEAPON_IDS } from './gameplay/index.js';
 import { PhysicsSystem } from './physics/index.js';
-import { UISystem } from './ui/index.js';
+import {
+  UISystem,
+  type UIContractCatalogItem,
+  type UIRaceCatalogItem,
+} from './ui/index.js';
 import type { HudStateSnapshot, MinimapMarker } from './core/contracts/ui.js';
 import {
+  COLLECTIBLES,
   STUNT_JUMPS,
   WorldSystem,
   animateCharacterMesh,
   applyVehicleDamageVisuals,
   attachWeaponToCharacter,
+  computeDistrictAt,
   createProceduralCharacterMesh,
   createProceduralVehicleMesh,
   setVehiclePaintColor,
@@ -184,6 +191,16 @@ type CameraDistancePreset = 'close' | 'far' | 'hood';
 
 const CAMERA_PRESET_ORDER: readonly CameraDistancePreset[] = ['close', 'far', 'hood'];
 
+const TITLE_ORBIT_ANCHOR: Vec3 = { x: 255, y: 14, z: -20 };
+
+const DISTRICT_LABELS: Record<DistrictId, string> = {
+  ocean_beach: 'OCEAN BEACH',
+  vice_strip: 'VICE STRIP • OCEAN DRIVE',
+  causeway_bridge: 'BISCAYNE CAUSEWAY',
+  downtown_island: 'DOWNTOWN VICE ISLAND',
+  atlantic_ocean: 'ATLANTIC OCEAN',
+};
+
 function createDummyCanvas(): HTMLCanvasElement {
   return {
     width: 1280,
@@ -283,6 +300,13 @@ export class GameRuntime {
   private lastJasonWeapon: WeaponId | null = null;
   private activeStuntJumpIdx: number | null = null;
   private stuntPeakAirMeters = 0;
+  private mouseSensitivity = 1.0;
+  private wasTitleVisible = false;
+  private lastDistrictId: DistrictId | null = null;
+  private prevActiveRaceSig = '';
+  private prevRaceCheckpointKey = '';
+  private prevMotionPos: Vec3 | null = null;
+  private shopModalOpen = false;
 
   private readonly resolveTrafficLightPhaseAt = (
     x: number,
@@ -320,7 +344,7 @@ export class GameRuntime {
       canvas,
       preferWebGPU: options.preferWebGPU ?? true,
       initialQuality,
-      initialTimeHour: 18.2, // Golden Vice City sunset transitioning into neon night
+      initialTimeHour: 17.5, // Florida Golden Hour
       initialWeather: 'clear',
     });
 
@@ -388,7 +412,9 @@ export class GameRuntime {
     this.subscribeEvents();
     this.bindInputListeners();
 
-    await this.gameplay.loadFromLocalOrCloud().catch(() => false);
+    const loadedSave = await this.gameplay.loadFromLocalOrCloud().catch(() => false);
+    this.ui.setTitleHasSave(loadedSave);
+    this.worldSystem.setCollectedFlamingos(new Set(this.gameplay.getCollectedFlamingos()));
 
     const availableMissions = this.gameplay.getAvailableMissions();
     const starterMission = availableMissions[0];
@@ -399,12 +425,26 @@ export class GameRuntime {
     ) {
       this.gameplay.startMission(starterMission.missionId);
     }
-    this.refreshGpsRoute(this.gameplay.getActiveProtagonist().position);
-    this.ui.showNotification(
-      'Welcome to Vice City',
-      'WASD Move/Drive • Click Look • F Car • E Safehouse • H Controls • M Map',
-      6000
-    );
+    const activeProfile = this.gameplay.getActiveProtagonist();
+    this.prevMotionPos = { ...activeProfile.position };
+    this.lastDistrictId = computeDistrictAt(activeProfile.position.x, activeProfile.position.z);
+    this.refreshGpsRoute(activeProfile.position);
+
+    const hasRealDomCanvas =
+      typeof document !== 'undefined' &&
+      typeof (this.canvas as { getBoundingClientRect?: unknown }).getBoundingClientRect === 'function';
+
+    if (hasRealDomCanvas) {
+      this.ui.showTitleScreen();
+      this.wasTitleVisible = true;
+      this.renderEngine.setTitleOrbitMode(true, TITLE_ORBIT_ANCHOR);
+    } else {
+      this.ui.showNotification(
+        'Welcome to Vice City',
+        'WASD Move/Drive • Click Look • F Car • P Phone • H Controls • M Map',
+        6000
+      );
+    }
 
     this.initialized = true;
   }
@@ -438,7 +478,10 @@ export class GameRuntime {
       this.smoothedFps = this.smoothedFps * 0.9 + instFps * 0.1;
     }
 
-    const isPaused = this.ui.activeScreen === 'pause_map' || this.ui.activeScreen === 'settings';
+    const isPaused =
+      this.ui.activeScreen === 'pause_map' ||
+      this.ui.activeScreen === 'settings' ||
+      this.ui.isPhotoModeActive();
     if (!isPaused) {
       this.accumulator += clampedDt;
     }
@@ -584,11 +627,81 @@ export class GameRuntime {
       this.stuntPeakAirMeters = 0;
     }
 
+    const wantedState = this.ai.getWantedState();
+    if (wantedState.level > 0) {
+      this.gameplay.recordWantedLevel(wantedState.level);
+    }
+
+    if (activeVeh !== null && this.prevMotionPos !== null) {
+      const dx = active.position.x - this.prevMotionPos.x;
+      const dz = active.position.z - this.prevMotionPos.z;
+      const movedMeters = Math.hypot(dx, dz);
+      if (movedMeters > 0.01 && movedMeters < 80) {
+        this.gameplay.recordDistanceDriven(movedMeters);
+      }
+    }
+    this.prevMotionPos = { ...active.position };
+
+    // 10 Vice Flamingo Collectibles pickup detection
+    for (let i = 0; i < COLLECTIBLES.length; i++) {
+      const c = COLLECTIBLES[i];
+      if (!c) continue;
+      const dx = active.position.x - c.position.x;
+      const dz = active.position.z - c.position.z;
+      const dy = Math.abs(active.position.y - c.position.y);
+      if (dx * dx + dz * dz < 3.5 * 3.5 && dy < 3.0) {
+        if (this.gameplay.collectFlamingo(c.id)) {
+          const collected = new Set(this.gameplay.getCollectedFlamingos());
+          this.worldSystem.setCollectedFlamingos(collected);
+          this.audio.playCollectibleChime();
+          this.audio.playCashChime();
+          this.ui.showBanner(
+            'VICE FLAMINGO FOUND',
+            `${c.name} • ${collected.size}/${COLLECTIBLES.length} (+$1,000)`,
+            'pink',
+            3600
+          );
+        }
+      }
+    }
+
+    // Street Races 3D checkpoint beacon & HUD sync (gameplay.fixedUpdate steps races)
+    const activeRace = this.gameplay.getActiveRace();
+    const cpKey = activeRace ? `${activeRace.raceId}:${activeRace.currentCheckpointIndex}` : '';
+    if (cpKey !== this.prevRaceCheckpointKey) {
+      this.prevRaceCheckpointKey = cpKey;
+      this.worldSystem.setRaceCheckpoint(
+        activeRace?.currentCheckpoint ?? null,
+        activeRace?.nextCheckpoint ?? null
+      );
+      this.refreshGpsRoute(active.position);
+    }
+    if (activeRace) {
+      this.ui.setRaceHudState({
+        raceId: activeRace.raceId,
+        title: activeRace.title,
+        checkpointIndex: activeRace.currentCheckpointIndex,
+        totalCheckpoints: activeRace.totalCheckpoints,
+        elapsedSec: activeRace.elapsedSeconds,
+        parSeconds: activeRace.parTimeSeconds,
+      });
+      this.prevActiveRaceSig = activeRace.raceId;
+    } else if (this.prevActiveRaceSig !== '') {
+      this.prevActiveRaceSig = '';
+      this.ui.setRaceHudState(null);
+    }
+
     this.eventBus.flush();
   }
 
   public renderInterpolated(frameDt: number, alpha: number): void {
     this.elapsedSec += Math.min(Math.max(0, frameDt), 0.1);
+
+    const titleVisible = this.ui.isTitleScreenVisible();
+    if (titleVisible !== this.wasTitleVisible) {
+      this.wasTitleVisible = titleVisible;
+      this.renderEngine.setTitleOrbitMode(titleVisible, TITLE_ORBIT_ANCHOR);
+    }
 
     for (let i = 0; i < this.trackedEntities.length; i++) {
       const eid = this.trackedEntities[i];
@@ -607,7 +720,21 @@ export class GameRuntime {
     this.syncProtagonistVisuals(frameDt, alpha);
     this.syncLivingWorldPools(frameDt);
     this.worldSystem.syncTrafficLights(this.resolveTrafficLightPhaseAt);
-    this.updateCameraFollow(frameDt, alpha);
+    if (!titleVisible) {
+      this.updateCameraFollow(frameDt, alpha);
+    }
+
+    const active = this.gameplay.getActiveProtagonist();
+    const district = computeDistrictAt(active.position.x, active.position.z);
+    const districtLabel = DISTRICT_LABELS[district] ?? 'Vice City';
+    this.ui.setClockAndDistrict(this.renderEngine.timeOfDay.hour, districtLabel);
+    if (!titleVisible && district !== this.lastDistrictId) {
+      this.lastDistrictId = district;
+      this.ui.showDistrictBanner(districtLabel.toUpperCase(), 'VICE CITY • LEONIDA', 2800);
+    } else if (titleVisible) {
+      this.lastDistrictId = district;
+    }
+
     this.worldSystem.update(frameDt, alpha);
     this.renderEngine.render(alpha, frameDt);
     this.updateAudioFrame();
@@ -710,7 +837,9 @@ export class GameRuntime {
     }
 
     for (let i = 0; i < MAX_VISIBLE_PEDESTRIANS; i++) {
-      const mesh = createProceduralCharacterMesh('pedestrian', 1000 + i * 29);
+      const mesh = createProceduralCharacterMesh('pedestrian', 1000 + i * 29, {
+        compactForCrowd: true,
+      });
       mesh.visible = false;
       this.livingWorldGroup.add(mesh);
       this.pedPool.push(mesh);
@@ -731,7 +860,9 @@ export class GameRuntime {
     }
 
     for (let i = 0; i < MAX_VISIBLE_POLICE_FOOT; i++) {
-      const mesh = createProceduralCharacterMesh('police_officer', 700 + i);
+      const mesh = createProceduralCharacterMesh('police_officer', 700 + i, {
+        compactForCrowd: true,
+      });
       mesh.visible = false;
       this.livingWorldGroup.add(mesh);
       this.policeFootPool.push({ mesh, soundHandle: null });
@@ -1240,16 +1371,22 @@ export class GameRuntime {
     const activeVeh = this.gameplay.protagonists.getActiveVehicleHandle();
     const activeChar = this.gameplay.protagonists.getCharacterHandle();
 
-    const throttle = this.input.forward ? 1 : 0;
-    const brake = this.input.backward ? 1 : 0;
-    const steer = (this.input.left ? 1 : 0) - (this.input.right ? 1 : 0);
+    const controlsLocked =
+      this.ui.isTitleScreenVisible() ||
+      this.ui.activeScreen !== 'hud' ||
+      this.shopModalOpen ||
+      this.ui.isPhotoModeActive();
+
+    const throttle = !controlsLocked && this.input.forward ? 1 : 0;
+    const brake = !controlsLocked && this.input.backward ? 1 : 0;
+    const steer = controlsLocked ? 0 : (this.input.left ? 1 : 0) - (this.input.right ? 1 : 0);
 
     if (activeVeh !== null) {
       this.physics.setVehicleInput(activeVeh, {
         throttle,
         brake,
         steer,
-        handbrake: this.input.space,
+        handbrake: !controlsLocked && this.input.space,
         headlightsOn: this.headlightsManualOn || this.renderEngine.timeOfDay.isNight,
         sirenOn: this.input.sirenOn,
       });
@@ -1257,15 +1394,15 @@ export class GameRuntime {
     }
 
     if (activeChar !== null) {
-      const moveX = (this.input.right ? 1 : 0) - (this.input.left ? 1 : 0);
-      const moveZ = (this.input.forward ? 1 : 0) - (this.input.backward ? 1 : 0);
+      const moveX = controlsLocked ? 0 : (this.input.right ? 1 : 0) - (this.input.left ? 1 : 0);
+      const moveZ = controlsLocked ? 0 : (this.input.forward ? 1 : 0) - (this.input.backward ? 1 : 0);
       this.physics.setCharacterInput(activeChar, {
         moveX,
         moveZ,
         cameraYawRad: this.input.cameraYawRad,
-        sprint: this.input.sprint,
-        jump: this.input.space,
-        crouchOrCover: this.gameplay.isInCover,
+        sprint: !controlsLocked && this.input.sprint,
+        jump: !controlsLocked && this.input.space,
+        crouchOrCover: !controlsLocked && this.gameplay.isInCover,
         interact: false,
       });
     }
@@ -1404,10 +1541,11 @@ export class GameRuntime {
 
   private refreshGpsRoute(origin: Vec3): void {
     const mission = this.gameplay.getActiveMission();
+    const activeRace = this.gameplay.getActiveRace();
     const targetPos =
       this.ui.waypoint !== null
         ? { x: this.ui.waypoint.x, y: 0, z: this.ui.waypoint.y }
-        : mission?.currentObjective?.targetPosition ?? null;
+        : activeRace?.currentCheckpoint ?? mission?.currentObjective?.targetPosition ?? null;
 
     if (!targetPos) {
       this.cachedGpsRoute = [];
@@ -1641,6 +1779,7 @@ export class GameRuntime {
       },
       onSaveGame: () => {
         void this.gameplay.saveToLocalOrCloud().then(() => {
+          this.ui.setTitleHasSave(true);
           this.ui.showNotification('Cloud Save', 'Progress saved to server & local storage.', 2400);
           this.audio.playUiClick('confirm');
         });
@@ -1651,6 +1790,205 @@ export class GameRuntime {
           this.audio.playUiClick('confirm');
         }
       },
+    });
+    this.ui.setExtendedUICallbacks({
+      onStartFreeRoam: () => {
+        this.renderEngine.setTitleOrbitMode(false);
+        this.ui.setScreen('hud');
+        this.audio.playUiClick('confirm');
+      },
+      onContinueSave: () => {
+        void this.gameplay.loadFromLocalOrCloud().then((ok) => {
+          this.renderEngine.setTitleOrbitMode(false);
+          this.ui.setScreen('hud');
+          this.worldSystem.setCollectedFlamingos(new Set(this.gameplay.getCollectedFlamingos()));
+          const active = this.gameplay.getActiveProtagonist();
+          this.prevMotionPos = { ...active.position };
+          this.lastDistrictId = computeDistrictAt(active.position.x, active.position.z);
+          this.refreshGpsRoute(active.position);
+          if (ok) {
+            this.ui.showNotification('Save Loaded', 'Welcome back to Vice City.', 2600);
+          }
+          this.audio.playUiClick('confirm');
+        });
+      },
+      onReturnToTitle: () => {
+        this.ui.setScreen('hud');
+        this.ui.showTitleScreen();
+        this.renderEngine.setTitleOrbitMode(true, TITLE_ORBIT_ANCHOR);
+      },
+      onFastTravel: (worldPos: Vec2) => {
+        const y = this.worldSystem.getGroundHeightAt(worldPos.x, worldPos.y) + 1.1;
+        const target: Vec3 = { x: worldPos.x, y, z: worldPos.y };
+        if (this.gameplay.fastTravelTo(target)) {
+          this.prevMotionPos = { ...target };
+          this.lastDistrictId = computeDistrictAt(target.x, target.z);
+          this.refreshGpsRoute(target);
+          this.ui.setScreen('hud');
+          this.audio.playUiClick('confirm');
+          this.ui.showNotification(
+            'Fast Travel',
+            `Arrived at ${DISTRICT_LABELS[this.lastDistrictId] ?? 'Vice City'}.`,
+            2200
+          );
+        }
+      },
+      onStartRace: (raceId: string) => {
+        if (this.gameplay.startRace(raceId)) {
+          this.ui.setScreen('hud');
+          const active = this.gameplay.getActiveProtagonist();
+          const race = this.gameplay.getActiveRace();
+          this.worldSystem.setRaceCheckpoint(
+            race?.currentCheckpoint ?? null,
+            race?.nextCheckpoint ?? null
+          );
+          this.refreshGpsRoute(active.position);
+          this.audio.playUiClick('confirm');
+          if (race) {
+            this.ui.showBanner('STREET RACE', race.title, 'pink', 2800);
+          }
+        }
+      },
+      onCancelRace: () => {
+        this.gameplay.cancelRace();
+        this.worldSystem.setRaceCheckpoint(null, null);
+        this.ui.setRaceHudState(null);
+        this.prevActiveRaceSig = '';
+        this.prevRaceCheckpointKey = '';
+        this.refreshGpsRoute(this.gameplay.getActiveProtagonist().position);
+      },
+      onStartContract: (missionId) => {
+        if (this.gameplay.launchContract(missionId)) {
+          this.ui.setScreen('hud');
+          this.refreshGpsRoute(this.gameplay.getActiveProtagonist().position);
+          this.audio.playUiClick('confirm');
+        }
+      },
+      onBuyWeaponOrAmmo: (weaponId, cost) => {
+        const res = this.gameplay.purchaseWeaponOrAmmo(weaponId, cost);
+        if (res.ok) {
+          this.audio.playCashChime();
+          this.ui.showNotification('Ammu-Vice', res.message, 2200);
+        } else {
+          this.audio.playUiClick('error');
+        }
+        return res;
+      },
+      onBuyBodyArmor: (cost) => {
+        const res = this.gameplay.buyBodyArmor(cost);
+        if (res.ok) {
+          this.audio.playCashChime();
+        } else {
+          this.audio.playUiClick('error');
+        }
+        return res;
+      },
+      onPayAndSpray: (cost, paintHex) => {
+        const ok = this.gameplay.payAndSprayVehicle(cost);
+        if (ok) {
+          this.audio.playCashChime();
+          const active = this.gameplay.getActiveProtagonist();
+          const activeVeh = this.gameplay.protagonists.getActiveVehicleHandle();
+          const stolenMesh =
+            activeVeh !== null ? this.stolenVehicles.get(activeVeh)?.innerMesh : undefined;
+          const personalMesh = active.id === 'lucia' ? this.luciaCarMesh : this.jasonCarMesh;
+          const targetMesh = stolenMesh ?? personalMesh;
+          if (targetMesh && paintHex !== undefined) {
+            setVehiclePaintColor(targetMesh, paintHex);
+          }
+          this.ui.showNotification(
+            "Pay'n'Spray",
+            'Vehicle repaired, resprayed & Wanted cleared!',
+            2600
+          );
+        } else {
+          this.audio.playUiClick('error');
+        }
+        return ok;
+      },
+      onBribeAuthorities: (cost) => {
+        const res = this.gameplay.bribeAuthorities(cost);
+        if (res.ok) {
+          this.audio.playCashChime();
+        } else {
+          this.audio.playUiClick('error');
+        }
+        return res;
+      },
+      onRequestMechanic: () => {
+        const active = this.gameplay.getActiveProtagonist();
+        const fwdX = Math.sin(this.input.cameraYawRad);
+        const fwdZ = Math.cos(this.input.cameraYawRad);
+        const x = active.position.x + fwdX * 6.5;
+        const z = active.position.z + fwdZ * 6.5;
+        const y = this.worldSystem.getGroundHeightAt(x, z) + 0.85;
+        const res = this.gameplay.requestMechanicDelivery({ x, y, z }, this.input.cameraYawRad);
+        if (res.ok) {
+          this.audio.playUiClick('confirm');
+        } else {
+          this.audio.playUiClick('error');
+        }
+        return res;
+      },
+      onLoadCloudSave: async () => {
+        const ok = await this.gameplay.loadFromLocalOrCloud();
+        if (ok) {
+          this.worldSystem.setCollectedFlamingos(new Set(this.gameplay.getCollectedFlamingos()));
+          const active = this.gameplay.getActiveProtagonist();
+          this.prevMotionPos = { ...active.position };
+          this.lastDistrictId = computeDistrictAt(active.position.x, active.position.z);
+          this.refreshGpsRoute(active.position);
+          this.ui.setTitleHasSave(true);
+          this.audio.playUiClick('confirm');
+        }
+        return ok;
+      },
+      onSaveCloud: async () => {
+        await this.gameplay.saveToLocalOrCloud();
+        this.ui.setTitleHasSave(true);
+        this.audio.playUiClick('confirm');
+      },
+      onSetFovOffset: (deltaDeg) => {
+        this.renderEngine.setBaseFovOffset(deltaDeg);
+      },
+      onSetDensityScales: (trafficScale, pedestrianScale) => {
+        this.ai.setDensityScales(trafficScale, pedestrianScale);
+      },
+      onSetMouseSensitivity: (scale) => {
+        this.mouseSensitivity = Math.max(0.2, Math.min(3.0, scale));
+      },
+      onSetTimeOfDay: (hour) => {
+        this.renderEngine.setTimeOfDay(hour);
+        this.audio.playUiClick('confirm');
+      },
+      onSetWeather: (weather) => {
+        this.renderEngine.setWeather(weather, 0.4);
+        this.audio.playUiClick('confirm');
+      },
+      onTogglePhotoMode: (active) => {
+        if (active) {
+          this.audio.playUiClick('confirm');
+        }
+      },
+      getRacesCatalog: (): readonly UIRaceCatalogItem[] =>
+        this.gameplay.getAvailableRaces().map((r) => ({
+          id: r.raceId,
+          title: r.title,
+          description: r.description,
+          checkpointCount: r.checkpointCount,
+          rewardCash: r.rewardCash,
+          parSeconds: r.parTimeSeconds,
+          bestTimeSec: r.bestTimeSeconds,
+        })),
+      getContractsCatalog: (): readonly UIContractCatalogItem[] =>
+        this.gameplay.getAllContracts().map((m) => ({
+          id: m.missionId,
+          title: m.title,
+          status: m.status,
+          rewardCash: m.rewardCash,
+          objectiveText: m.currentObjective?.description ?? m.title,
+        })),
+      getStatsData: () => this.gameplay.getPlayerStats(),
     });
   }
 
@@ -1730,6 +2068,21 @@ export class GameRuntime {
         } else {
           this.ui.showNotification('Mission Active', p.objectiveText, 3200);
         }
+      }),
+      this.gameplay.onRaceEvent((ev) => {
+        if (ev.event === 'checkpoint') {
+          this.audio.playCheckpointChime();
+        } else if (ev.event === 'completed') {
+          this.audio.playFanfare('mission');
+          this.audio.playCashChime();
+          const bestTag = ev.isNewBest ? ' ★ NEW BEST!' : '';
+          this.ui.showBanner(
+            'RACE COMPLETED',
+            `${ev.raceTitle} • ${ev.elapsedSec.toFixed(1)}s (+$${ev.rewardCash.toLocaleString()})${bestTag}`,
+            'gold',
+            4500
+          );
+        }
       })
     );
   }
@@ -1747,18 +2100,32 @@ export class GameRuntime {
       this.handleKeyUp(e);
     };
     this.boundMouseMove = (e: MouseEvent) => {
+      if (
+        this.ui.isTitleScreenVisible() ||
+        (this.ui.activeScreen !== 'hud' && !this.ui.isPhotoModeActive()) ||
+        this.shopModalOpen
+      ) {
+        return;
+      }
       if (document.pointerLockElement !== null || (e.buttons & 1) !== 0 || (e.buttons & 2) !== 0) {
         this.lastPointerMoveSec = this.elapsedSec;
-        this.input.cameraYawRad -= e.movementX * 0.0032;
+        this.input.cameraYawRad -= e.movementX * 0.0032 * this.mouseSensitivity;
         this.input.cameraPitchRad = Math.max(
           -0.35,
-          Math.min(0.85, this.input.cameraPitchRad + e.movementY * 0.0028)
+          Math.min(0.85, this.input.cameraPitchRad + e.movementY * 0.0028 * this.mouseSensitivity)
         );
       }
     };
     this.boundMouseDown = (e: MouseEvent) => {
       void this.audio.unlockAudioContext();
-      if (e.button !== 0 || this.ui.activeScreen !== 'hud') {
+      if (
+        e.button !== 0 ||
+        this.ui.activeScreen !== 'hud' ||
+        this.ui.isTitleScreenVisible() ||
+        this.ui.isSmartphoneVisible() ||
+        this.ui.isPhotoModeActive() ||
+        this.shopModalOpen
+      ) {
         return;
       }
       // First click on canvas engages pointer lock without firing an accidental shot
@@ -1866,10 +2233,42 @@ export class GameRuntime {
   }
 
   public handleKeyDown(e: { code: string; key: string; shiftKey?: boolean; preventDefault?: () => void }): void {
+    if (e.code === 'Escape') {
+      if (this.ui.isTitleScreenVisible()) return;
+      if (this.ui.isPhotoModeActive()) {
+        this.ui.setPhotoMode(false);
+        return;
+      }
+      if (this.ui.isSmartphoneVisible()) {
+        this.ui.closeSmartphone();
+        return;
+      }
+      if (this.shopModalOpen) {
+        this.shopModalOpen = false;
+        this.ui.closeShopModal();
+        return;
+      }
+      if (this.ui.activeScreen !== 'hud') {
+        this.ui.setScreen('hud');
+        return;
+      }
+      this.ui.setScreen('pause_map');
+      return;
+    }
+
+    if (this.ui.isTitleScreenVisible()) {
+      return;
+    }
+
     switch (e.code) {
       case 'KeyW':
-      case 'ArrowUp':
         this.input.forward = true;
+        break;
+      case 'KeyP':
+      case 'ArrowUp':
+        e.preventDefault?.();
+        this.ui.toggleSmartphone();
+        this.audio.playPhoneBeep();
         break;
       case 'KeyS':
       case 'ArrowDown':
@@ -1974,7 +2373,6 @@ export class GameRuntime {
         }
         break;
       case 'KeyM':
-      case 'Escape':
         this.ui.setScreen(this.ui.activeScreen === 'pause_map' ? 'hud' : 'pause_map');
         break;
       case 'F3':
@@ -2065,7 +2463,6 @@ export class GameRuntime {
   public handleKeyUp(e: { code: string }): void {
     switch (e.code) {
       case 'KeyW':
-      case 'ArrowUp':
         this.input.forward = false;
         break;
       case 'KeyS':
@@ -2188,6 +2585,7 @@ export class GameRuntime {
 
   private openAmmuViceShop(): void {
     const active = this.gameplay.getActiveProtagonist();
+    this.shopModalOpen = true;
     this.ui.openShopModal(active.cash, this.gameplay.getInventory(active.id), {
       onBuyWeaponOrAmmo: (weaponId, cost) => {
         const res = this.gameplay.purchaseWeaponOrAmmo(weaponId, cost);
@@ -2222,7 +2620,7 @@ export class GameRuntime {
         return ok;
       },
       onClose: () => {
-        this.ui.closeShopModal();
+        this.shopModalOpen = false;
       },
     });
   }

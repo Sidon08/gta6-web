@@ -223,6 +223,18 @@ export class AudioSystem implements IAudioSystem {
     this.spatialFx.playFanfare(kind);
   }
 
+  public playPhoneBeep(): void {
+    this.spatialFx.playPhoneBeep();
+  }
+
+  public playCheckpointChime(): void {
+    this.spatialFx.playCheckpointChime();
+  }
+
+  public playCollectibleChime(): void {
+    this.spatialFx.playCollectibleChime();
+  }
+
   public fixedUpdate(_fixedDt: number): void {
     if (!this.ctx || !this.unlocked) return;
     this.radio.tick();

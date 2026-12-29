@@ -27,12 +27,35 @@ interface RepairablePhysics {
   repairVehicle(handle: VehicleHandle): void;
 }
 
+interface TeleportablePhysics {
+  teleportCharacter(handle: CharacterHandle, position: Vec3): void;
+  teleportVehicle(handle: VehicleHandle, position: Vec3, rotation?: Quat): void;
+}
+
 function hasRepairVehicle(
   physics: IPhysicsSystem
 ): physics is IPhysicsSystem & RepairablePhysics {
   return (
     'repairVehicle' in physics &&
     typeof (physics as unknown as { repairVehicle?: unknown }).repairVehicle === 'function'
+  );
+}
+
+function hasTeleportCharacter(
+  physics: IPhysicsSystem
+): physics is IPhysicsSystem & Pick<TeleportablePhysics, 'teleportCharacter'> {
+  return (
+    'teleportCharacter' in physics &&
+    typeof (physics as unknown as { teleportCharacter?: unknown }).teleportCharacter === 'function'
+  );
+}
+
+function hasTeleportVehicle(
+  physics: IPhysicsSystem
+): physics is IPhysicsSystem & Pick<TeleportablePhysics, 'teleportVehicle'> {
+  return (
+    'teleportVehicle' in physics &&
+    typeof (physics as unknown as { teleportVehicle?: unknown }).teleportVehicle === 'function'
   );
 }
 
@@ -768,6 +791,104 @@ export class ProtagonistManager {
     if (hasRepairVehicle(this.deps.physics)) {
       this.deps.physics.repairVehicle(targetHandle);
     }
+    return true;
+  }
+
+  public buyBodyArmor(cost = 300): { readonly ok: boolean; readonly message: string } {
+    if (cost < 0) {
+      return { ok: false, message: 'Invalid price' };
+    }
+    const active = this.getMutableState(this._activeId);
+    if (active.armor >= active.maxArmor) {
+      return { ok: false, message: 'Body armor already full' };
+    }
+    if (!this.spendCash(cost, this._activeId)) {
+      return { ok: false, message: `Insufficient funds ($${cost} needed)` };
+    }
+    active.armor = active.maxArmor;
+    return { ok: true, message: 'Body armor equipped (100%)' };
+  }
+
+  public bribeAuthorities(cost = 500): { readonly ok: boolean; readonly message: string } {
+    if (cost < 0) {
+      return { ok: false, message: 'Invalid price' };
+    }
+    if (this.deps.ai.getWantedState().level === 0) {
+      return { ok: false, message: 'No active Wanted level' };
+    }
+    if (!this.spendCash(cost, this._activeId)) {
+      return { ok: false, message: `Insufficient funds ($${cost} needed)` };
+    }
+    this.deps.ai.clearWantedLevel();
+    return { ok: true, message: 'Authorities bribed — Wanted cleared' };
+  }
+
+  public requestMechanicDelivery(
+    targetPos: Vec3,
+    headingRad: number
+  ): { readonly ok: boolean; readonly message: string } {
+    const active = this.getMutableState(this._activeId);
+    if (active.personalVehicleHandle === null || active.personalVehicleEntityId === null) {
+      return { ok: false, message: 'Personal vehicle unavailable' };
+    }
+
+    const half = headingRad * 0.5;
+    const rot: Quat = { x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) };
+    const deliveryPos: Vec3 = {
+      x: targetPos.x,
+      y: Math.max(targetPos.y, 2.75),
+      z: targetPos.z,
+    };
+
+    if (hasTeleportVehicle(this.deps.physics)) {
+      this.deps.physics.teleportVehicle(active.personalVehicleHandle, deliveryPos, rot);
+    }
+    if (hasRepairVehicle(this.deps.physics)) {
+      this.deps.physics.repairVehicle(active.personalVehicleHandle);
+    }
+
+    active.personalVehiclePosition = { ...deliveryPos };
+    active.personalVehicleRotation = { ...rot };
+    this.deps.ecsWorld.setTransform(active.personalVehicleEntityId, deliveryPos, rot);
+
+    return { ok: true, message: 'Personal vehicle delivered & repaired' };
+  }
+
+  public fastTravelTo(position: Vec3): boolean {
+    const active = this.getMutableState(this._activeId);
+    const destPos: Vec3 = {
+      x: position.x,
+      y: Math.max(position.y, 3.1),
+      z: position.z,
+    };
+
+    if (active.activeVehicleHandle !== null) {
+      const vehPos: Vec3 = { x: destPos.x, y: Math.max(destPos.y, 2.85), z: destPos.z };
+      if (hasTeleportVehicle(this.deps.physics)) {
+        this.deps.physics.teleportVehicle(active.activeVehicleHandle, vehPos, active.rotation);
+      }
+      if (active.activeVehicleEntityId !== null) {
+        this.deps.ecsWorld.setTransform(active.activeVehicleEntityId, vehPos, active.rotation);
+        if (active.activeVehicleEntityId === active.personalVehicleEntityId) {
+          active.personalVehiclePosition = { ...vehPos };
+        }
+      }
+      active.position = { ...vehPos };
+    } else {
+      if (active.characterHandle !== null && hasTeleportCharacter(this.deps.physics)) {
+        this.deps.physics.teleportCharacter(active.characterHandle, destPos);
+      }
+      active.position = { ...destPos };
+    }
+
+    active.velocity = { ...ZERO_VEC3 };
+    this.deps.ecsWorld.setTransform(active.entityId, active.position, active.rotation);
+    this.deps.ai.syncPlayerContext(
+      active.entityId,
+      active.position,
+      active.velocity,
+      active.activeVehicleHandle !== null
+    );
     return true;
   }
 

@@ -16,18 +16,19 @@ import type {
   UIScreenState,
 } from '../core/contracts/ui.js';
 import { MinimapRenderer } from './minimap.js';
-import { UIModalsController, type UIShopCallbacks } from './modals.js';
+import { UIModalsController } from './modals.js';
+import { SmartphoneController } from './smartphone.js';
 import { VICE_UI_STYLES } from './styles.js';
+import { TitleScreenController } from './title-screen.js';
+import type {
+  BannerAccent,
+  PauseTabId,
+  UIExtendedCallbacks,
+  UIRaceHudState,
+  UISandboxCallbacks,
+  UIShopCallbacks,
+} from './types.js';
 import { RadialWheelController } from './wheels.js';
-
-export type BannerAccent = 'gold' | 'pink' | 'red' | 'cyan';
-
-export interface UIExtendedCallbacks {
-  onSetTimeOfDay(hour: number): void;
-  onSetWeather(weather: WeatherType): void;
-  onSaveGame(): void;
-  onStartMission(missionId: MissionId): void;
-}
 
 const CONTROL_BINDINGS: readonly [string, string][] = [
   ['W / A / S / D', 'Move / Drive'],
@@ -44,9 +45,10 @@ const CONTROL_BINDINGS: readonly [string, string][] = [
   ['T', 'Switch Lucia ↔ Jason'],
   ['C', 'Take / Exit Cover'],
   ['B', 'Personal Vehicle Trunk'],
-  ['E', 'Ammu-Vice / Pay\'n\'Spray / Save'],
-  ['J', 'Start / Cycle Mission'],
-  ['M / Esc', 'Pause Map & GPS'],
+  ['E', "Ammu-Vice / Pay'n'Spray / Save"],
+  ['P / ↑', 'Smartphone'],
+  ['J', 'Start / Cycle Contract'],
+  ['M / Esc', 'Pause Menu'],
   ['F5', 'Quick Save to Cloud'],
   ['H', 'Toggle Controls Guide'],
   ['F3', 'Telemetry Overlay'],
@@ -66,12 +68,26 @@ const RADIO_LABELS: Record<RadioStationId, { readonly title: string; readonly su
   vice_talk: { title: 'VCPR Talk Radio', sub: '88.1 FM • Vice Talk' },
 };
 
+const WEATHER_CYCLE: readonly WeatherType[] = [
+  'clear',
+  'tropical_clouds',
+  'storm_rain',
+  'neon_fog',
+];
+
 function formatCash(amount: number): string {
   return `$${Math.max(0, Math.floor(amount)).toLocaleString('en-US')}`;
 }
 
+function formatRaceTimer(seconds: number): string {
+  const s = Math.max(0, seconds);
+  const mins = Math.floor(s / 60);
+  const rem = s - mins * 60;
+  return `${String(mins).padStart(2, '0')}:${rem.toFixed(1).padStart(4, '0')}`;
+}
+
 /**
- * Vice City Neon DOM + Canvas2D HUD & Menu System implementing IUISystem.
+ * Rockstar GTA VI / Leonida DOM + Canvas2D HUD, Title Screen, Smartphone & Tabbed Pause System.
  * Uses dirty-checked DOM mutations for zero per-frame DOM thrashing and
  * provides a safe headless fallback when `document` is unavailable.
  */
@@ -82,17 +98,24 @@ export class UISystem implements IUISystem {
   private currentWaypoint: Vec2 | null = null;
   private callbacks: UICallbacks | null = null;
   private extendedCallbacks: UIExtendedCallbacks | null = null;
+  private sandboxCallbacks: UISandboxCallbacks = {};
   private weaponCatalog: readonly WeaponSpec[] = [];
   private latestSnapshot: HudStateSnapshot | null = null;
+
   private telemetryVisible = false;
   private controlsHelpVisible = false;
+  private photoModeActive = false;
   private bannerExpiresAtMs = 0;
+  private districtBannerExpiresAtMs = 0;
   private hitmarkerExpiresAtMs = 0;
   private shopOpen = false;
+  private weatherCycleIdx = 0;
 
   private rootEl: HTMLElement | null = null;
   private styleEl: HTMLStyleElement | null = null;
+  private hudLayerEl: HTMLElement | null = null;
   private overlayEl: HTMLElement | null = null;
+  private photoHintEl: HTMLElement | null = null;
 
   // Cached HUD element references
   private wantedRowEl: HTMLElement | null = null;
@@ -124,10 +147,19 @@ export class UISystem implements IUISystem {
   private bannerEl: HTMLElement | null = null;
   private bannerTitleEl: HTMLElement | null = null;
   private bannerSubEl: HTMLElement | null = null;
+  private districtBannerEl: HTMLElement | null = null;
+  private districtNameEl: HTMLElement | null = null;
+  private districtSubEl: HTMLElement | null = null;
+  private raceHudEl: HTMLElement | null = null;
+  private raceTitleEl: HTMLElement | null = null;
+  private raceCpEl: HTMLElement | null = null;
+  private raceTimeEl: HTMLElement | null = null;
 
   private minimap: MinimapRenderer | null = null;
   private wheels: RadialWheelController | null = null;
   private modals: UIModalsController | null = null;
+  private readonly titleScreen: TitleScreenController;
+  private readonly smartphone: SmartphoneController;
 
   // Dirty-check cache (prevents per-frame DOM thrashing)
   private prevWantedSig = '';
@@ -147,11 +179,76 @@ export class UISystem implements IUISystem {
   private prevDrift: boolean | null = null;
   private prevNitroPct = -1;
   private prevPrompt: string | null | undefined = undefined;
+  private prevRaceSig = '';
 
   private radioBannerTimerSec = 0;
   private nextToastId = 1;
   private readonly toasts: ToastRecord[] = [];
   private readonly weaponNameMap = new Map<WeaponId, string>();
+
+  public constructor() {
+    this.titleScreen = new TitleScreenController({
+      onPlayFreeRoam: () => {
+        this.hideTitleScreen();
+        this.sandboxCallbacks.onStartFreeRoam?.();
+      },
+      onContinueSave: () => {
+        this.hideTitleScreen();
+        this.sandboxCallbacks.onContinueSave?.();
+      },
+      onOpenPauseTab: (tab: PauseTabId) => {
+        this.hideTitleScreen();
+        this.openPauseTab(tab);
+      },
+    });
+
+    this.smartphone = new SmartphoneController({
+      onQuickJobs: () => {
+        this.closeSmartphone();
+        this.openPauseTab('contracts');
+      },
+      onMechanic: () => {
+        const res = this.sandboxCallbacks.onRequestMechanic?.();
+        this.smartphone.setStatusMessage(res?.message ?? 'Personal vehicle delivered!');
+        this.showNotification('Mechanic', res?.message ?? 'Vehicle delivered nearby.');
+      },
+      onFixer: () => {
+        const res = this.sandboxCallbacks.onBribeAuthorities?.(500);
+        this.smartphone.setStatusMessage(res?.message ?? 'Wanted level cleared ($500)');
+        this.showNotification('Fixer', res?.message ?? 'Heat cleared.');
+      },
+      onArmor: () => {
+        const res = this.sandboxCallbacks.onBuyBodyArmor?.(300);
+        this.smartphone.setStatusMessage(res?.message ?? 'Body Armor equipped ($300)');
+        this.showNotification('Ammu-Vice Express', res?.message ?? 'Armor equipped.');
+      },
+      onCloudSave: () => {
+        this.extendedCallbacks?.onSaveGame();
+        void this.sandboxCallbacks.onSaveCloud?.();
+        this.smartphone.setStatusMessage('Cloud Save synced!');
+        this.showNotification('Cloud Save', 'Progress saved to Leonida Cloud.');
+      },
+      onPhotoMode: () => {
+        this.closeSmartphone();
+        this.setPhotoMode(true);
+      },
+      onRadio: () => {
+        this.closeSmartphone();
+        this.setScreen('radio_wheel');
+      },
+      onCycleWeather: () => {
+        this.weatherCycleIdx = (this.weatherCycleIdx + 1) % WEATHER_CYCLE.length;
+        const w = WEATHER_CYCLE[this.weatherCycleIdx] ?? 'clear';
+        this.extendedCallbacks?.onSetWeather(w);
+        this.sandboxCallbacks.onSetWeather?.(w);
+        this.smartphone.setStatusMessage(`Weather: ${w.replace('_', ' ')}`);
+      },
+      onMap: () => {
+        this.closeSmartphone();
+        this.openPauseTab('map');
+      },
+    });
+  }
 
   public get activeScreen(): UIScreenState {
     return this.screen;
@@ -172,6 +269,7 @@ export class UISystem implements IUISystem {
     this.injectStyles();
     this.buildDomTree();
     this.applyScreenState(this.screen);
+    this.syncHudVisibility();
   }
 
   public bindCallbacks(callbacks: UICallbacks): void {
@@ -180,6 +278,11 @@ export class UISystem implements IUISystem {
 
   public bindExtendedCallbacks(ext: UIExtendedCallbacks): void {
     this.extendedCallbacks = ext;
+  }
+
+  public setExtendedUICallbacks(cbs: UISandboxCallbacks): void {
+    this.sandboxCallbacks = cbs;
+    this.modals?.setSandboxCallbacks(cbs);
   }
 
   public setWeaponCatalog(specs: readonly WeaponSpec[]): void {
@@ -194,7 +297,95 @@ export class UISystem implements IUISystem {
 
   public setScreen(screen: UIScreenState): void {
     this.screen = screen;
+    if (screen !== 'hud') {
+      this.closeSmartphone();
+    }
     this.applyScreenState(screen);
+  }
+
+  public openPauseTab(tab: PauseTabId): void {
+    this.screen = tab === 'graphics' ? 'settings' : 'pause_map';
+    this.closeSmartphone();
+    this.applyScreenState('pause_map');
+    this.modals?.setActiveTab(tab);
+  }
+
+  public showTitleScreen(): void {
+    this.closeSmartphone();
+    this.setPhotoMode(false);
+    this.titleScreen.show();
+    this.syncHudVisibility();
+  }
+
+  public hideTitleScreen(): void {
+    this.titleScreen.hide();
+    this.syncHudVisibility();
+  }
+
+  public isTitleScreenVisible(): boolean {
+    return this.titleScreen.isVisible();
+  }
+
+  public setTitleHasSave(hasSave: boolean): void {
+    this.titleScreen.setHasSave(hasSave);
+  }
+
+  public toggleSmartphone(): void {
+    if (this.titleScreen.isVisible()) return;
+    if (this.screen !== 'hud') return;
+    this.smartphone.toggle();
+  }
+
+  public isSmartphoneVisible(): boolean {
+    return this.smartphone.isVisible();
+  }
+
+  public closeSmartphone(): void {
+    this.smartphone.close();
+  }
+
+  public setClockAndDistrict(hour24: number, districtName: string): void {
+    this.smartphone.setClockAndDistrict(hour24, districtName);
+  }
+
+  public setPhotoMode(active: boolean): void {
+    this.photoModeActive = active;
+    this.sandboxCallbacks.onTogglePhotoMode?.(active);
+    this.photoHintEl?.classList.toggle('hidden', !active);
+    this.syncHudVisibility();
+  }
+
+  public isPhotoModeActive(): boolean {
+    return this.photoModeActive;
+  }
+
+  public showDistrictBanner(name: string, subtitle = 'VICE CITY • LEONIDA', durationMs = 3000): void {
+    this.districtBannerExpiresAtMs = Date.now() + Math.max(500, durationMs);
+    if (!this.districtBannerEl || !this.districtNameEl || !this.districtSubEl) return;
+    this.districtNameEl.textContent = name;
+    this.districtSubEl.textContent = subtitle;
+    this.districtBannerEl.classList.remove('hidden');
+  }
+
+  public setRaceHudState(state: UIRaceHudState | null): void {
+    if (!this.raceHudEl || !this.raceTitleEl || !this.raceCpEl || !this.raceTimeEl) return;
+    if (!state) {
+      if (this.prevRaceSig !== 'none') {
+        this.prevRaceSig = 'none';
+        this.raceHudEl.classList.add('hidden');
+      }
+      return;
+    }
+
+    const timeStr = formatRaceTimer(state.elapsedSec);
+    const sig = `${state.raceId}|${state.checkpointIndex}|${state.totalCheckpoints}|${timeStr}`;
+    if (sig === this.prevRaceSig) return;
+    this.prevRaceSig = sig;
+
+    this.raceHudEl.classList.remove('hidden');
+    this.raceTitleEl.textContent = state.title;
+    this.raceCpEl.textContent = `CP ${state.checkpointIndex + 1} / ${state.totalCheckpoints}`;
+    this.raceTimeEl.textContent = `${timeStr} / ${state.parSeconds}s`;
   }
 
   public pushHudSnapshot(snapshot: HudStateSnapshot): void {
@@ -222,14 +413,14 @@ export class UISystem implements IUISystem {
     let element: HTMLElement | null = null;
     if (this.toastStackEl && typeof document !== 'undefined') {
       const card = document.createElement('div');
-      card.className = 'vice-panel vice-toast';
+      card.className = 'gta6-glass gta6-toast';
 
       const titleEl = document.createElement('div');
-      titleEl.className = 'vice-toast-title';
+      titleEl.className = 'gta6-toast-title';
       titleEl.textContent = title;
 
       const msgEl = document.createElement('div');
-      msgEl.className = 'vice-toast-msg';
+      msgEl.className = 'gta6-toast-msg';
       msgEl.textContent = message;
 
       card.appendChild(titleEl);
@@ -237,7 +428,6 @@ export class UISystem implements IUISystem {
       this.toastStackEl.appendChild(card);
       element = card;
 
-      // Keep stack bounded to 4 visible toasts
       while (this.toasts.length >= 4) {
         const oldest = this.toasts.shift();
         oldest?.element?.remove();
@@ -271,11 +461,13 @@ export class UISystem implements IUISystem {
 
     this.bannerTitleEl.textContent = title;
     this.bannerSubEl.textContent = subtitle;
-    this.bannerEl.className = `vice-banner accent-${accent}`;
+    this.bannerEl.className = `gta6-banner accent-${accent}`;
   }
 
   public setNitroLevel(level01: number): void {
-    const pct = Math.round(Math.min(1, Math.max(0, Number.isFinite(level01) ? level01 : 0)) * 100);
+    const pct = Math.round(
+      Math.min(1, Math.max(0, Number.isFinite(level01) ? level01 : 0)) * 100
+    );
     if (this.nitroFillEl && pct !== this.prevNitroPct) {
       this.prevNitroPct = pct;
       this.nitroFillEl.style.width = `${pct}%`;
@@ -293,9 +485,10 @@ export class UISystem implements IUISystem {
     callbacks: UIShopCallbacks
   ): void {
     this.shopOpen = true;
+    this.closeSmartphone();
     if (!this.overlayEl || !this.modals) return;
 
-    const wheelEl = this.overlayEl.querySelector('.vice-wheel-container') as HTMLElement | null;
+    const wheelEl = this.overlayEl.querySelector('.gta6-wheel-container') as HTMLElement | null;
     if (wheelEl) {
       wheelEl.style.display = 'none';
     }
@@ -337,6 +530,11 @@ export class UISystem implements IUISystem {
       this.bannerEl?.classList.add('hidden');
     }
 
+    if (this.districtBannerExpiresAtMs > 0 && nowMs >= this.districtBannerExpiresAtMs) {
+      this.districtBannerExpiresAtMs = 0;
+      this.districtBannerEl?.classList.add('hidden');
+    }
+
     if (this.hitmarkerExpiresAtMs > 0 && nowMs >= this.hitmarkerExpiresAtMs) {
       this.hitmarkerExpiresAtMs = 0;
       this.hitmarkerEl?.classList.remove('active');
@@ -351,7 +549,13 @@ export class UISystem implements IUISystem {
 
     if (!this.rootEl) return;
 
-    if (this.latestSnapshot && this.screen === 'hud' && !this.shopOpen) {
+    if (
+      this.latestSnapshot &&
+      this.screen === 'hud' &&
+      !this.shopOpen &&
+      !this.titleScreen.isVisible() &&
+      !this.photoModeActive
+    ) {
       this.minimap?.render(this.latestSnapshot, this.currentWaypoint);
     } else if (this.screen === 'pause_map') {
       this.modals?.renderPauseMap(this.latestSnapshot, this.currentWaypoint);
@@ -370,7 +574,9 @@ export class UISystem implements IUISystem {
 
     this.rootEl = null;
     this.styleEl = null;
+    this.hudLayerEl = null;
     this.overlayEl = null;
+    this.photoHintEl = null;
     this.minimap = null;
     this.wheels = null;
     this.modals = null;
@@ -378,6 +584,13 @@ export class UISystem implements IUISystem {
     this.bannerEl = null;
     this.bannerTitleEl = null;
     this.bannerSubEl = null;
+    this.districtBannerEl = null;
+    this.districtNameEl = null;
+    this.districtSubEl = null;
+    this.raceHudEl = null;
+    this.raceTitleEl = null;
+    this.raceCpEl = null;
+    this.raceTimeEl = null;
     this.nitroFillEl = null;
     this.hitmarkerEl = null;
     this.shopOpen = false;
@@ -401,158 +614,177 @@ export class UISystem implements IUISystem {
     const root = document.createElement('div');
     root.id = 'gta6-ui-root';
 
+    const hudLayer = document.createElement('div');
+    hudLayer.className = 'gta6-hud-layer';
+    this.hudLayerEl = hudLayer;
+
     // Crosshair & Hitmarker
     const crosshair = document.createElement('div');
-    crosshair.className = 'vice-crosshair';
-    root.appendChild(crosshair);
+    crosshair.className = 'gta6-crosshair';
+    hudLayer.appendChild(crosshair);
 
     this.hitmarkerEl = document.createElement('div');
-    this.hitmarkerEl.className = 'vice-hitmarker';
-    root.appendChild(this.hitmarkerEl);
+    this.hitmarkerEl.className = 'gta6-hitmarker';
+    hudLayer.appendChild(this.hitmarkerEl);
 
-    // Top-left: Mission + Toasts
+    // Top-left: Compact F3 Telemetry + Toasts
     const topLeft = document.createElement('div');
-    topLeft.className = 'vice-top-left';
-    this.missionBoxEl = document.createElement('div');
-    this.missionBoxEl.className = 'vice-panel vice-mission-box hidden';
-    this.missionTitleEl = document.createElement('div');
-    this.missionTitleEl.className = 'vice-mission-title';
-    this.missionObjEl = document.createElement('div');
-    this.missionObjEl.className = 'vice-mission-obj';
-    this.missionBoxEl.appendChild(this.missionTitleEl);
-    this.missionBoxEl.appendChild(this.missionObjEl);
+    topLeft.className = 'gta6-top-left';
     this.toastStackEl = document.createElement('div');
-    this.toastStackEl.className = 'vice-toast-stack';
-    topLeft.appendChild(this.missionBoxEl);
+    this.toastStackEl.className = 'gta6-toast-stack';
     topLeft.appendChild(this.toastStackEl);
-    root.appendChild(topLeft);
+    hudLayer.appendChild(topLeft);
 
-    // Top-right: Wanted + Protagonist/Cash + Weapon + Radio
+    // Top-center: Live Street Race HUD
+    this.raceHudEl = document.createElement('div');
+    this.raceHudEl.className = 'gta6-glass gta6-race-hud hidden';
+    this.raceTitleEl = document.createElement('span');
+    this.raceTitleEl.className = 'gta6-race-title';
+    this.raceCpEl = document.createElement('span');
+    this.raceCpEl.className = 'gta6-race-cp';
+    this.raceTimeEl = document.createElement('span');
+    this.raceTimeEl.className = 'gta6-race-time';
+    this.raceHudEl.appendChild(this.raceTitleEl);
+    this.raceHudEl.appendChild(this.raceCpEl);
+    this.raceHudEl.appendChild(this.raceTimeEl);
+    hudLayer.appendChild(this.raceHudEl);
+
+    // Top-right: Wanted + Protagonist/Cash + Weapon + Mission + Radio
     const topRight = document.createElement('div');
-    topRight.className = 'vice-top-right';
+    topRight.className = 'gta6-top-right';
 
     this.wantedRowEl = document.createElement('div');
-    this.wantedRowEl.className = 'vice-wanted-row hidden';
+    this.wantedRowEl.className = 'gta6-wanted-row hidden';
     for (let i = 0; i < 5; i++) {
       const star = document.createElement('span');
-      star.className = 'vice-star';
+      star.className = 'gta6-star';
       star.textContent = '★';
       this.wantedRowEl.appendChild(star);
       this.starEls.push(star);
     }
     const cdTrack = document.createElement('div');
-    cdTrack.className = 'vice-wanted-cooldown';
+    cdTrack.className = 'gta6-wanted-cooldown';
     this.wantedCooldownFillEl = document.createElement('div');
-    this.wantedCooldownFillEl.className = 'vice-wanted-cooldown-fill';
+    this.wantedCooldownFillEl.className = 'gta6-wanted-cooldown-fill';
     cdTrack.appendChild(this.wantedCooldownFillEl);
     this.wantedRowEl.appendChild(cdTrack);
 
-    const protRow = document.createElement('div');
-    protRow.className = 'vice-panel vice-protagonist-row';
+    const cashRow = document.createElement('div');
+    cashRow.className = 'gta6-glass gta6-cash-row';
     this.protagonistBadgeEl = document.createElement('span');
-    this.protagonistBadgeEl.className = 'vice-protagonist-badge';
+    this.protagonistBadgeEl.className = 'gta6-protagonist-tag';
     this.protagonistBadgeEl.textContent = 'LUCIA';
     this.cashEl = document.createElement('span');
-    this.cashEl.className = 'vice-cash';
+    this.cashEl.className = 'gta6-cash-val';
     this.cashEl.textContent = '$0';
-    protRow.appendChild(this.protagonistBadgeEl);
-    protRow.appendChild(this.cashEl);
+    cashRow.appendChild(this.protagonistBadgeEl);
+    cashRow.appendChild(this.cashEl);
 
     const weaponRow = document.createElement('div');
-    weaponRow.className = 'vice-panel vice-weapon-hud';
+    weaponRow.className = 'gta6-glass gta6-weapon-pill';
     this.weaponNameEl = document.createElement('span');
-    this.weaponNameEl.className = 'vice-weapon-name';
+    this.weaponNameEl.className = 'gta6-weapon-name';
     this.weaponNameEl.textContent = 'Unarmed';
     this.weaponAmmoEl = document.createElement('span');
-    this.weaponAmmoEl.className = 'vice-weapon-ammo';
+    this.weaponAmmoEl.className = 'gta6-weapon-ammo';
     this.weaponAmmoEl.textContent = '—';
     weaponRow.appendChild(this.weaponNameEl);
     weaponRow.appendChild(this.weaponAmmoEl);
 
+    this.missionBoxEl = document.createElement('div');
+    this.missionBoxEl.className = 'gta6-glass gta6-mission-pill hidden';
+    this.missionTitleEl = document.createElement('div');
+    this.missionTitleEl.className = 'gta6-mission-title';
+    this.missionObjEl = document.createElement('div');
+    this.missionObjEl.className = 'gta6-mission-obj';
+    this.missionBoxEl.appendChild(this.missionTitleEl);
+    this.missionBoxEl.appendChild(this.missionObjEl);
+
     this.radioBannerEl = document.createElement('div');
-    this.radioBannerEl.className = 'vice-panel vice-radio-banner hidden';
+    this.radioBannerEl.className = 'gta6-glass gta6-radio-banner hidden';
     this.radioStationEl = document.createElement('div');
-    this.radioStationEl.className = 'vice-radio-station';
+    this.radioStationEl.className = 'gta6-radio-station';
     this.radioGenreEl = document.createElement('div');
-    this.radioGenreEl.className = 'vice-radio-genre';
+    this.radioGenreEl.className = 'gta6-radio-genre';
     this.radioBannerEl.appendChild(this.radioStationEl);
     this.radioBannerEl.appendChild(this.radioGenreEl);
 
     topRight.appendChild(this.wantedRowEl);
-    topRight.appendChild(protRow);
+    topRight.appendChild(cashRow);
     topRight.appendChild(weaponRow);
+    topRight.appendChild(this.missionBoxEl);
     topRight.appendChild(this.radioBannerEl);
-    root.appendChild(topRight);
+    hudLayer.appendChild(topRight);
 
-    // Bottom-left: Minimap + Health/Armor/Stamina
+    // Bottom-left: Angled Rockstar Minimap + 3 Segmented Flush Bars
     const bottomLeft = document.createElement('div');
-    bottomLeft.className = 'vice-bottom-left';
+    bottomLeft.className = 'gta6-bottom-left';
     const mapFrame = document.createElement('div');
-    mapFrame.className = 'vice-minimap-frame';
+    mapFrame.className = 'gta6-minimap-frame';
     const mapCanvas = document.createElement('canvas');
-    mapCanvas.className = 'vice-minimap-canvas';
+    mapCanvas.className = 'gta6-minimap-canvas';
     mapFrame.appendChild(mapCanvas);
     this.minimap = new MinimapRenderer(mapCanvas);
 
     const vitals = document.createElement('div');
-    vitals.className = 'vice-panel vice-vitals';
-    this.healthFillEl = this.createVitalBar(vitals, 'vice-bar-health');
-    this.armorFillEl = this.createVitalBar(vitals, 'vice-bar-armor');
-    this.staminaFillEl = this.createVitalBar(vitals, 'vice-bar-stamina');
+    vitals.className = 'gta6-vitals-strip';
+    this.healthFillEl = this.createVitalBar(vitals, 'gta6-bar-health');
+    this.armorFillEl = this.createVitalBar(vitals, 'gta6-bar-armor');
+    this.staminaFillEl = this.createVitalBar(vitals, 'gta6-bar-stamina');
 
     bottomLeft.appendChild(mapFrame);
     bottomLeft.appendChild(vitals);
-    root.appendChild(bottomLeft);
+    hudLayer.appendChild(bottomLeft);
 
     // Bottom-right: Vehicle Speedometer
     const bottomRight = document.createElement('div');
-    bottomRight.className = 'vice-bottom-right';
+    bottomRight.className = 'gta6-bottom-right';
     this.speedoBoxEl = document.createElement('div');
-    this.speedoBoxEl.className = 'vice-panel vice-speedo hidden';
+    this.speedoBoxEl.className = 'gta6-glass gta6-speedo hidden';
 
     const spTop = document.createElement('div');
-    spTop.className = 'vice-speedo-top';
+    spTop.className = 'gta6-speedo-top';
     const spLeft = document.createElement('div');
     this.speedValEl = document.createElement('span');
-    this.speedValEl.className = 'vice-speed-val';
+    this.speedValEl.className = 'gta6-speed-val';
     this.speedValEl.textContent = '0';
     const spUnit = document.createElement('span');
-    spUnit.className = 'vice-speed-unit';
+    spUnit.className = 'gta6-speed-unit';
     spUnit.textContent = 'KM/H';
     spLeft.appendChild(this.speedValEl);
     spLeft.appendChild(spUnit);
 
     this.gearBadgeEl = document.createElement('span');
-    this.gearBadgeEl.className = 'vice-gear-badge';
+    this.gearBadgeEl.className = 'gta6-gear-badge';
     this.gearBadgeEl.textContent = '1';
     spTop.appendChild(spLeft);
     spTop.appendChild(this.gearBadgeEl);
 
     const rpmTrack = document.createElement('div');
-    rpmTrack.className = 'vice-rpm-track';
+    rpmTrack.className = 'gta6-rpm-track';
     this.rpmFillEl = document.createElement('div');
-    this.rpmFillEl.className = 'vice-rpm-fill';
+    this.rpmFillEl.className = 'gta6-rpm-fill';
     rpmTrack.appendChild(this.rpmFillEl);
 
     const spFlags = document.createElement('div');
-    spFlags.className = 'vice-speedo-flags';
+    spFlags.className = 'gta6-speedo-flags';
     const rpmLbl = document.createElement('span');
     rpmLbl.textContent = 'RPM';
     this.driftFlagEl = document.createElement('span');
-    this.driftFlagEl.className = 'vice-flag-drift';
+    this.driftFlagEl.className = 'gta6-flag-drift';
     this.driftFlagEl.textContent = 'DRIFT';
     spFlags.appendChild(rpmLbl);
     spFlags.appendChild(this.driftFlagEl);
 
     const nitroRow = document.createElement('div');
-    nitroRow.className = 'vice-nitro-row';
+    nitroRow.className = 'gta6-nitro-row';
     const nitroLbl = document.createElement('span');
-    nitroLbl.className = 'vice-nitro-label';
+    nitroLbl.className = 'gta6-nitro-label';
     nitroLbl.textContent = 'NITRO';
     const nitroTrack = document.createElement('div');
-    nitroTrack.className = 'vice-nitro-track';
+    nitroTrack.className = 'gta6-nitro-track';
     this.nitroFillEl = document.createElement('div');
-    this.nitroFillEl.className = 'vice-nitro-fill';
+    this.nitroFillEl.className = 'gta6-nitro-fill';
     nitroTrack.appendChild(this.nitroFillEl);
     nitroRow.appendChild(nitroLbl);
     nitroRow.appendChild(nitroTrack);
@@ -562,29 +794,40 @@ export class UISystem implements IUISystem {
     this.speedoBoxEl.appendChild(spFlags);
     this.speedoBoxEl.appendChild(nitroRow);
     bottomRight.appendChild(this.speedoBoxEl);
-    root.appendChild(bottomRight);
+    hudLayer.appendChild(bottomRight);
+
+    // Dynamic District Banner
+    this.districtBannerEl = document.createElement('div');
+    this.districtBannerEl.className = 'gta6-district-banner hidden';
+    this.districtNameEl = document.createElement('div');
+    this.districtNameEl.className = 'gta6-district-name';
+    this.districtSubEl = document.createElement('div');
+    this.districtSubEl.className = 'gta6-district-sub';
+    this.districtBannerEl.appendChild(this.districtNameEl);
+    this.districtBannerEl.appendChild(this.districtSubEl);
+    hudLayer.appendChild(this.districtBannerEl);
 
     // Bottom-center Interaction Prompt
     this.promptEl = document.createElement('div');
-    this.promptEl.className = 'vice-panel vice-interaction-prompt hidden';
-    root.appendChild(this.promptEl);
+    this.promptEl.className = 'gta6-glass gta6-interaction-prompt hidden';
+    hudLayer.appendChild(this.promptEl);
 
     // Controls Guide (H)
     this.controlsHelpEl = document.createElement('div');
-    this.controlsHelpEl.className = 'vice-panel vice-controls-help hidden';
+    this.controlsHelpEl.className = 'gta6-glass gta6-controls-help hidden';
     const chTitle = document.createElement('div');
-    chTitle.className = 'vice-controls-title';
-    chTitle.textContent = 'Vice City Controls (H)';
+    chTitle.className = 'gta6-controls-title';
+    chTitle.textContent = 'Leonida Controls (H)';
     const chList = document.createElement('div');
-    chList.className = 'vice-controls-list';
+    chList.className = 'gta6-controls-list';
     for (const [key, desc] of CONTROL_BINDINGS) {
       const row = document.createElement('div');
-      row.className = 'vice-controls-item';
+      row.className = 'gta6-controls-item';
       const kEl = document.createElement('span');
-      kEl.className = 'vice-controls-key';
+      kEl.className = 'gta6-controls-key';
       kEl.textContent = key;
       const dEl = document.createElement('span');
-      dEl.className = 'vice-controls-desc';
+      dEl.className = 'gta6-controls-desc';
       dEl.textContent = desc;
       row.appendChild(kEl);
       row.appendChild(dEl);
@@ -592,22 +835,33 @@ export class UISystem implements IUISystem {
     }
     this.controlsHelpEl.appendChild(chTitle);
     this.controlsHelpEl.appendChild(chList);
-    root.appendChild(this.controlsHelpEl);
+    hudLayer.appendChild(this.controlsHelpEl);
 
     // Cinematic Center Banner
     this.bannerEl = document.createElement('div');
-    this.bannerEl.className = 'vice-banner accent-gold hidden';
+    this.bannerEl.className = 'gta6-banner accent-gold hidden';
     this.bannerTitleEl = document.createElement('div');
-    this.bannerTitleEl.className = 'vice-banner-title';
+    this.bannerTitleEl.className = 'gta6-banner-title';
     this.bannerSubEl = document.createElement('div');
-    this.bannerSubEl.className = 'vice-banner-sub';
+    this.bannerSubEl.className = 'gta6-banner-sub';
     this.bannerEl.appendChild(this.bannerTitleEl);
     this.bannerEl.appendChild(this.bannerSubEl);
-    root.appendChild(this.bannerEl);
+    hudLayer.appendChild(this.bannerEl);
+
+    root.appendChild(hudLayer);
+
+    // Photo Mode Exit Hint (visible even when HUD hidden)
+    this.photoHintEl = document.createElement('div');
+    this.photoHintEl.className = 'gta6-glass gta6-photo-hint hidden';
+    this.photoHintEl.textContent = '[P / Esc] Exit Photo Mode';
+    root.appendChild(this.photoHintEl);
+
+    // Smartphone (P / ArrowUp)
+    this.smartphone.mount(root);
 
     // Modal / Wheel Overlay Backdrop
     this.overlayEl = document.createElement('div');
-    this.overlayEl.className = 'vice-overlay hidden';
+    this.overlayEl.className = 'gta6-overlay hidden';
     root.appendChild(this.overlayEl);
 
     this.wheels = new RadialWheelController(this.overlayEl, {
@@ -625,6 +879,8 @@ export class UISystem implements IUISystem {
 
     this.modals = new UIModalsController(root, this.overlayEl, {
       onSwitchProtagonist: (target: ProtagonistId) => this.callbacks?.onSwitchProtagonist(target),
+      onSelectRadioStation: (stationId: RadioStationId) =>
+        this.callbacks?.onSelectRadioStation(stationId),
       onSetWaypoint: (wp: Vec2 | null) => {
         this.currentWaypoint = wp;
         this.callbacks?.onSetWaypoint(wp);
@@ -655,10 +911,15 @@ export class UISystem implements IUISystem {
       onSetTimeOfDay: (hour: number) => this.extendedCallbacks?.onSetTimeOfDay(hour),
       onSetWeather: (weather: WeatherType) => this.extendedCallbacks?.onSetWeather(weather),
       onSaveGame: () => this.extendedCallbacks?.onSaveGame(),
+      onStartMission: (missionId: MissionId) => this.extendedCallbacks?.onStartMission(missionId),
     });
+    this.modals.setSandboxCallbacks(this.sandboxCallbacks);
     if (this.weaponCatalog.length > 0) {
       this.modals.setWeaponCatalog(this.weaponCatalog);
     }
+
+    // Cinematic Title Screen (top z-index)
+    this.titleScreen.mount(root);
 
     document.body.appendChild(root);
     this.rootEl = root;
@@ -666,12 +927,17 @@ export class UISystem implements IUISystem {
 
   private createVitalBar(parent: HTMLElement, fillClass: string): HTMLElement {
     const track = document.createElement('div');
-    track.className = 'vice-bar-track';
+    track.className = 'gta6-bar-track';
     const fill = document.createElement('div');
-    fill.className = `vice-bar-fill ${fillClass}`;
+    fill.className = `gta6-bar-fill ${fillClass}`;
     track.appendChild(fill);
     parent.appendChild(track);
     return fill;
+  }
+
+  private syncHudVisibility(): void {
+    const hideHud = this.titleScreen.isVisible() || this.photoModeActive;
+    this.hudLayerEl?.classList.toggle('hidden', hideHud);
   }
 
   private applyScreenState(screen: UIScreenState): void {
@@ -686,7 +952,7 @@ export class UISystem implements IUISystem {
 
     this.overlayEl.classList.remove('hidden');
 
-    const wheelEl = this.overlayEl.querySelector('.vice-wheel-container') as HTMLElement | null;
+    const wheelEl = this.overlayEl.querySelector('.gta6-wheel-container') as HTMLElement | null;
     const isWheel = screen === 'weapon_wheel' || screen === 'radio_wheel';
     if (wheelEl) {
       wheelEl.style.display = isWheel ? 'block' : 'none';
@@ -716,10 +982,10 @@ export class UISystem implements IUISystem {
     if (sig !== this.prevWantedSig) {
       this.prevWantedSig = sig;
       if (snapshot.wantedLevel === 0) {
-        this.wantedRowEl.className = 'vice-wanted-row hidden';
+        this.wantedRowEl.className = 'gta6-wanted-row hidden';
       } else {
         const modeClass = snapshot.wantedSearching ? 'searching' : 'pursuit';
-        this.wantedRowEl.className = `vice-wanted-row ${modeClass}`;
+        this.wantedRowEl.className = `gta6-wanted-row ${modeClass}`;
       }
       for (let i = 0; i < this.starEls.length; i++) {
         this.starEls[i]!.classList.toggle('active', i < snapshot.wantedLevel);
@@ -821,7 +1087,7 @@ export class UISystem implements IUISystem {
 
     this.missionBoxEl.classList.remove('hidden');
     this.missionTitleEl.textContent = m.title;
-    this.missionObjEl.textContent = m.currentObjective?.description ?? 'Complete mission';
+    this.missionObjEl.textContent = m.currentObjective?.description ?? 'Complete contract';
   }
 
   private syncVehicleDom(snapshot: HudStateSnapshot): void {

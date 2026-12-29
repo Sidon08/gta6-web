@@ -62,6 +62,10 @@ export class CameraController {
   private shakeTime = 0;
   private nitroBoostActive = false;
   private currentNitroFovOffset = 0;
+  private baseFovOffset = 0;
+  private titleOrbitActive = false;
+  private titleOrbitAngle = 0.45;
+  private readonly titleOrbitAnchor = new THREE.Vector3(255, 14, -20);
 
   private readonly currentPos = new THREE.Vector3(0, 6, 12);
   private readonly desiredPos = new THREE.Vector3(0, 6, 12);
@@ -121,12 +125,16 @@ export class CameraController {
     this.desiredPos.set(nextPosition.x, nextPosition.y, nextPosition.z);
     this.desiredTarget.set(nextTarget.x, nextTarget.y, nextTarget.z);
 
+    const effectiveFov = Math.max(
+      40,
+      Math.min(110, nextFov + this.baseFovOffset + this.currentNitroFovOffset)
+    );
     if (
-      Math.abs(this.camera.fov - (nextFov + this.currentNitroFovOffset)) > 0.01 ||
+      Math.abs(this.camera.fov - effectiveFov) > 0.01 ||
       this.camera.near !== nextNear ||
       this.camera.far !== nextFar
     ) {
-      this.camera.fov = nextFov + this.currentNitroFovOffset;
+      this.camera.fov = effectiveFov;
       this.camera.near = nextNear;
       this.camera.far = nextFar;
       this.camera.updateProjectionMatrix();
@@ -135,6 +143,40 @@ export class CameraController {
 
   public setNitroFovBoost(active: boolean): void {
     this.nitroBoostActive = active;
+  }
+
+  public setBaseFovOffset(deltaDeg: number): void {
+    this.baseFovOffset = Number.isFinite(deltaDeg)
+      ? Math.max(-20, Math.min(30, deltaDeg))
+      : 0;
+    const effectiveFov = Math.max(
+      40,
+      Math.min(110, this.state.fovDeg + this.baseFovOffset + this.currentNitroFovOffset)
+    );
+    if (Math.abs(this.camera.fov - effectiveFov) > 0.01) {
+      this.camera.fov = effectiveFov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  public setTitleOrbitMode(active: boolean, anchor?: Vec3): void {
+    this.titleOrbitActive = active;
+    if (anchor) {
+      this.titleOrbitAnchor.set(anchor.x, anchor.y, anchor.z);
+    } else {
+      this.titleOrbitAnchor.set(255, 14, -20);
+    }
+    if (active) {
+      this.state = {
+        ...this.state,
+        mode: 'cinematic',
+      };
+    } else if (this.state.mode === 'cinematic') {
+      this.state = {
+        ...this.state,
+        mode: 'third_person',
+      };
+    }
   }
 
   public getCameraState(): CameraState {
@@ -175,6 +217,18 @@ export class CameraController {
 
     if (this.activeTransition) {
       this.updateTransition(dt);
+    } else if (this.titleOrbitActive) {
+      this.titleOrbitAngle += 0.09 * dt;
+      const radius = 78;
+      const ox = this.titleOrbitAnchor.x + Math.cos(this.titleOrbitAngle) * radius;
+      const oz = this.titleOrbitAnchor.z + Math.sin(this.titleOrbitAngle) * radius;
+      const oy = this.titleOrbitAnchor.y + 18 + Math.sin(this.titleOrbitAngle * 0.5) * 4;
+      this.currentPos.set(ox, oy, oz);
+      this.currentTarget.set(
+        this.titleOrbitAnchor.x,
+        this.titleOrbitAnchor.y - 2,
+        this.titleOrbitAnchor.z
+      );
     } else {
       const profile = MODE_PROFILES[this.state.mode];
       const posFactor = 1 - Math.exp(-profile.posDamping * dt);
@@ -199,11 +253,14 @@ export class CameraController {
       this.shakeOffset.set(0, 0, 0);
     }
 
-    // Smooth Nitro speed FOV kick (+10 deg)
+    // Smooth Nitro speed FOV kick (+10 deg) + user Graphics FOV slider offset
     const targetFovOffset = this.nitroBoostActive ? 10 : 0;
     const fovLerp = 1 - Math.exp(-8 * dt);
     this.currentNitroFovOffset = lerp(this.currentNitroFovOffset, targetFovOffset, fovLerp);
-    const effectiveFov = this.state.fovDeg + this.currentNitroFovOffset;
+    const effectiveFov = Math.max(
+      40,
+      Math.min(110, this.state.fovDeg + this.baseFovOffset + this.currentNitroFovOffset)
+    );
     if (Math.abs(this.camera.fov - effectiveFov) > 0.01) {
       this.camera.fov = effectiveFov;
       this.camera.updateProjectionMatrix();

@@ -18,12 +18,14 @@ import type {
 } from '../core/contracts/index.js';
 import type { InventoryManager, SerializedInventoryData } from './inventory-manager.js';
 import type { ProtagonistManager, SerializedProtagonistState } from './protagonist-manager.js';
+import type { RaceManager } from './race-manager.js';
 
 export interface MissionManagerDeps {
   readonly protagonists: ProtagonistManager;
   readonly inventory: InventoryManager;
   readonly eventBus: IEventBus;
   readonly ai: IAISystem;
+  readonly races?: RaceManager | undefined;
   readonly saveEndpointUrl?: string | undefined;
 }
 
@@ -33,7 +35,9 @@ type ObjectiveTriggerKind =
   | 'reach_point_in_vehicle'
   | 'fire_weapon_at_zone'
   | 'in_vehicle'
-  | 'retrieve_trunk_weapon';
+  | 'retrieve_trunk_weapon'
+  | 'wanted_active'
+  | 'survive_or_evade_heat';
 
 interface MutableObjective {
   readonly id: string;
@@ -61,6 +65,29 @@ export interface OpenWorldEventState {
   readonly active: boolean;
 }
 
+export interface PlayerStatsSnapshot {
+  readonly distanceDrivenKm: number;
+  readonly carsStolen: number;
+  readonly contractsCompleted: number;
+  readonly racesWon: number;
+  readonly stuntJumpsCompleted: number;
+  readonly totalStuntJumps: number;
+  readonly collectiblesFound: number;
+  readonly totalCollectibles: number;
+  readonly highestWantedSurvived: number;
+  readonly shotsFired: number;
+  readonly bestRaceTimes: Readonly<Record<string, number>>;
+}
+
+interface SerializedStats {
+  readonly distanceDrivenMeters: number;
+  readonly carsStolen: number;
+  readonly contractsCompleted: number;
+  readonly racesWon: number;
+  readonly highestWantedSurvived: number;
+  readonly shotsFired: number;
+}
+
 interface SavePayloadV1 {
   readonly version: 1;
   readonly timestamp: number;
@@ -69,6 +96,9 @@ interface SavePayloadV1 {
   readonly inventories: Record<ProtagonistId, SerializedInventoryData>;
   readonly missionStatuses: Record<string, MissionStatus>;
   readonly completedStuntJumps?: readonly string[];
+  readonly collectedFlamingos?: readonly string[];
+  readonly bestRaceTimes?: Readonly<Record<string, number>>;
+  readonly stats?: SerializedStats;
 }
 
 const LOCAL_SAVE_KEY = 'gta6_vice_save_v1';
@@ -255,6 +285,38 @@ function createInitialMissions(): MutableMission[] {
   ];
 }
 
+const TOTAL_STUNT_JUMPS = 5;
+const TOTAL_COLLECTIBLES = 10;
+const SURVIVAL_CONTRACT_DURATION_SEC = 45;
+
+function createSurvivalContract(): MutableMission {
+  return {
+    missionId: asMissionId('police_survival_challenge'),
+    title: 'Vice Heat Survival',
+    status: 'available',
+    currentObjectiveIndex: 0,
+    rewardCash: 5000,
+    objectives: [
+      {
+        id: 'psc_1_heat',
+        description: 'Trigger Wanted heat (1★ or higher)',
+        targetPosition: null,
+        triggerKind: 'wanted_active',
+        radiusMeters: 0,
+        isCompleted: false,
+      },
+      {
+        id: 'psc_2_survive',
+        description: 'Survive 45s of pursuit or evade the police',
+        targetPosition: null,
+        triggerKind: 'survive_or_evade_heat',
+        radiusMeters: 0,
+        isCompleted: false,
+      },
+    ],
+  };
+}
+
 function toMissionState(m: MutableMission): MissionState {
   const current = m.objectives[m.currentObjectiveIndex];
   const currentObjective: MissionObjective | null =
@@ -285,6 +347,7 @@ function isWithinRadius(a: Vec3, b: Vec3, radiusMeters: number): boolean {
 export class MissionManager {
   private readonly deps: MissionManagerDeps;
   private readonly missions: MutableMission[];
+  private readonly survivalContract: MutableMission;
   private readonly saveEndpointUrl: string;
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -298,15 +361,26 @@ export class MissionManager {
 
   private firedInZoneFlag = false;
   private retrievedFromTrunkFlag = false;
+  private survivalElapsedSec = 0;
   private readonly completedStuntJumps = new Set<string>();
+  private readonly collectedFlamingoIds = new Set<string>();
+
+  private distanceDrivenMeters = 0;
+  private carsStolen = 0;
+  private contractsCompleted = 0;
+  private racesWon = 0;
+  private highestWantedSurvived = 0;
+  private shotsFired = 0;
 
   public constructor(deps: MissionManagerDeps) {
     this.deps = deps;
     this.missions = createInitialMissions();
+    this.survivalContract = createSurvivalContract();
     this.saveEndpointUrl = deps.saveEndpointUrl ?? DEFAULT_SAVE_ENDPOINT;
 
     this.unsubscribers.push(
       deps.eventBus.on('weapon:fired', (payload) => {
+        this.shotsFired += 1;
         const active = this.getActiveMutableMission();
         if (active === null) {
           return;
@@ -322,7 +396,13 @@ export class MissionManager {
         }
       }),
       deps.eventBus.on('wanted:changed', (payload) => {
+        if (payload.currentLevel > this.highestWantedSurvived) {
+          this.highestWantedSurvived = payload.currentLevel;
+        }
         if (payload.previousLevel > 0 && payload.currentLevel === 0) {
+          if (payload.previousLevel > this.highestWantedSurvived) {
+            this.highestWantedSurvived = payload.previousLevel;
+          }
           this.deps.protagonists.addCash(payload.previousLevel * 400);
         }
       }),
@@ -344,6 +424,9 @@ export class MissionManager {
   }
 
   private getActiveMutableMission(): MutableMission | null {
+    if (this.survivalContract.status === 'active') {
+      return this.survivalContract;
+    }
     return this.missions.find((m) => m.status === 'active') ?? null;
   }
 
@@ -358,6 +441,10 @@ export class MissionManager {
 
   public getAllMissions(): readonly MissionState[] {
     return this.missions.map(toMissionState);
+  }
+
+  public getAllContracts(): readonly MissionState[] {
+    return [...this.missions.map(toMissionState), toMissionState(this.survivalContract)];
   }
 
   public isAllMissionsCompleted(): boolean {
@@ -380,6 +467,56 @@ export class MissionManager {
     return Array.from(this.completedStuntJumps);
   }
 
+  public collectFlamingo(id: string): boolean {
+    if (id.trim().length === 0 || this.collectedFlamingoIds.has(id)) {
+      return false;
+    }
+    this.collectedFlamingoIds.add(id);
+    this.deps.protagonists.addCash(1000);
+    void this.saveToLocalOrCloud();
+    return true;
+  }
+
+  public getCollectedFlamingos(): readonly string[] {
+    return Array.from(this.collectedFlamingoIds);
+  }
+
+  public recordDistanceDriven(meters: number): void {
+    if (meters > 0 && Number.isFinite(meters)) {
+      this.distanceDrivenMeters += meters;
+    }
+  }
+
+  public recordCarStolen(): void {
+    this.carsStolen += 1;
+  }
+
+  public recordWantedLevel(stars: number): void {
+    if (stars > this.highestWantedSurvived) {
+      this.highestWantedSurvived = stars;
+    }
+  }
+
+  public recordRaceWin(): void {
+    this.racesWon += 1;
+  }
+
+  public getPlayerStats(): PlayerStatsSnapshot {
+    return {
+      distanceDrivenKm: Math.round((this.distanceDrivenMeters / 1000) * 100) / 100,
+      carsStolen: this.carsStolen,
+      contractsCompleted: this.contractsCompleted,
+      racesWon: this.racesWon,
+      stuntJumpsCompleted: this.completedStuntJumps.size,
+      totalStuntJumps: TOTAL_STUNT_JUMPS,
+      collectiblesFound: this.collectedFlamingoIds.size,
+      totalCollectibles: TOTAL_COLLECTIBLES,
+      highestWantedSurvived: this.highestWantedSurvived,
+      shotsFired: this.shotsFired,
+      bestRaceTimes: this.deps.races?.getBestTimes() ?? {},
+    };
+  }
+
   public getActiveOpenWorldEvent(): OpenWorldEventState {
     return this.openWorldEvent;
   }
@@ -389,11 +526,44 @@ export class MissionManager {
       return false;
     }
 
-    const mission = this.missions.find((m) => m.missionId === missionId);
+    const mission =
+      missionId === this.survivalContract.missionId
+        ? this.survivalContract
+        : this.missions.find((m) => m.missionId === missionId);
     if (mission === undefined || mission.status !== 'available') {
       return false;
     }
 
+    this.activateMission(mission);
+    return true;
+  }
+
+  public launchContract(missionId: MissionId): boolean {
+    const target =
+      missionId === this.survivalContract.missionId
+        ? this.survivalContract
+        : this.missions.find((m) => m.missionId === missionId);
+    if (target === undefined) {
+      return false;
+    }
+    if (target !== this.survivalContract && target.status === 'completed') {
+      return false;
+    }
+
+    const current = this.getActiveMutableMission();
+    if (current !== null && current !== target) {
+      current.status = 'available';
+      current.currentObjectiveIndex = 0;
+    }
+    if (target === this.survivalContract) {
+      target.status = 'available';
+    }
+
+    this.activateMission(target);
+    return true;
+  }
+
+  private activateMission(mission: MutableMission): void {
     mission.status = 'active';
     mission.currentObjectiveIndex = 0;
     for (const obj of mission.objectives) {
@@ -401,6 +571,7 @@ export class MissionManager {
     }
     this.firedInZoneFlag = false;
     this.retrievedFromTrunkFlag = false;
+    this.survivalElapsedSec = 0;
 
     const firstObj = mission.objectives[0];
     this.deps.eventBus.emit('mission:updated', {
@@ -408,11 +579,9 @@ export class MissionManager {
       status: 'active',
       objectiveText: firstObj?.description ?? mission.title,
     });
-
-    return true;
   }
 
-  public fixedUpdate(_fixedDt: number): void {
+  public fixedUpdate(fixedDt: number): void {
     const activeProfile = this.deps.protagonists.getActiveProfile();
 
     // Open-world courier pickup event
@@ -477,6 +646,17 @@ export class MissionManager {
       case 'retrieve_trunk_weapon':
         completed = this.retrievedFromTrunkFlag;
         break;
+      case 'wanted_active':
+        completed = wantedLevel >= 1;
+        break;
+      case 'survive_or_evade_heat':
+        if (wantedLevel >= 1) {
+          this.survivalElapsedSec += fixedDt;
+          completed = this.survivalElapsedSec >= SURVIVAL_CONTRACT_DURATION_SEC;
+        } else {
+          completed = true;
+        }
+        break;
     }
 
     if (!completed) {
@@ -499,8 +679,14 @@ export class MissionManager {
       return;
     }
 
-    // Mission complete!
-    mission.status = 'completed';
+    // Mission / Contract complete!
+    const isSurvivalContract = mission === this.survivalContract;
+    mission.status = isSurvivalContract ? 'available' : 'completed';
+    if (isSurvivalContract) {
+      mission.currentObjectiveIndex = 0;
+      this.survivalElapsedSec = 0;
+    }
+    this.contractsCompleted += 1;
     this.deps.protagonists.addCash(mission.rewardCash);
     this.deps.eventBus.emit('mission:updated', {
       missionId: mission.missionId,
@@ -509,19 +695,21 @@ export class MissionManager {
     });
 
     // Auto-chain to the next story mission in Vice Strip order
-    const currentOrderIdx = MISSION_CHAIN_ORDER.indexOf(mission.missionId);
-    const startSearchIdx = currentOrderIdx >= 0 ? currentOrderIdx + 1 : 0;
-    for (let i = startSearchIdx; i < MISSION_CHAIN_ORDER.length; i++) {
-      const candidateId = MISSION_CHAIN_ORDER[i];
-      if (candidateId === undefined) {
-        continue;
-      }
-      const nextMission = this.missions.find(
-        (m) => m.missionId === candidateId && m.status === 'available'
-      );
-      if (nextMission !== undefined) {
-        this.startMission(nextMission.missionId);
-        break;
+    if (!isSurvivalContract) {
+      const currentOrderIdx = MISSION_CHAIN_ORDER.indexOf(mission.missionId);
+      const startSearchIdx = currentOrderIdx >= 0 ? currentOrderIdx + 1 : 0;
+      for (let i = startSearchIdx; i < MISSION_CHAIN_ORDER.length; i++) {
+        const candidateId = MISSION_CHAIN_ORDER[i];
+        if (candidateId === undefined) {
+          continue;
+        }
+        const nextMission = this.missions.find(
+          (m) => m.missionId === candidateId && m.status === 'available'
+        );
+        if (nextMission !== undefined) {
+          this.startMission(nextMission.missionId);
+          break;
+        }
       }
     }
 
@@ -542,6 +730,16 @@ export class MissionManager {
       inventories: this.deps.inventory.serializeInventories(),
       missionStatuses,
       completedStuntJumps: Array.from(this.completedStuntJumps),
+      collectedFlamingos: Array.from(this.collectedFlamingoIds),
+      bestRaceTimes: this.deps.races?.getBestTimes() ?? {},
+      stats: {
+        distanceDrivenMeters: this.distanceDrivenMeters,
+        carsStolen: this.carsStolen,
+        contractsCompleted: this.contractsCompleted,
+        racesWon: this.racesWon,
+        highestWantedSurvived: this.highestWantedSurvived,
+        shotsFired: this.shotsFired,
+      },
     };
 
     const json = JSON.stringify(payload);
@@ -657,6 +855,24 @@ export class MissionManager {
           this.completedStuntJumps.add(jumpId);
         }
       }
+    }
+    if (Array.isArray(parsed.collectedFlamingos)) {
+      for (const id of parsed.collectedFlamingos) {
+        if (typeof id === 'string' && id.length > 0) {
+          this.collectedFlamingoIds.add(id);
+        }
+      }
+    }
+    if (parsed.bestRaceTimes !== undefined && this.deps.races !== undefined) {
+      this.deps.races.restoreBestTimes(parsed.bestRaceTimes);
+    }
+    if (parsed.stats !== undefined) {
+      this.distanceDrivenMeters = Math.max(0, parsed.stats.distanceDrivenMeters ?? 0);
+      this.carsStolen = Math.max(0, parsed.stats.carsStolen ?? 0);
+      this.contractsCompleted = Math.max(0, parsed.stats.contractsCompleted ?? 0);
+      this.racesWon = Math.max(0, parsed.stats.racesWon ?? 0);
+      this.highestWantedSurvived = Math.max(0, parsed.stats.highestWantedSurvived ?? 0);
+      this.shotsFired = Math.max(0, parsed.stats.shotsFired ?? 0);
     }
     return true;
   }

@@ -73,7 +73,7 @@ interface ChunkBlueprint {
   readonly crosswalks: PlacementTransform[];
 }
 
-const HERO_DETAIL_RADIUS_METERS = 48;
+const HERO_DETAIL_RADIUS_METERS = 24;
 const LOD2_DRAW_RADIUS_METERS = 660;
 
 interface ChunkRuntimeEntry {

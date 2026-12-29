@@ -282,6 +282,16 @@ export class WorldSystem implements IWorldSystem {
     this.quadtree.syncTrafficLights(getPhaseAt);
   }
 
+  setCollectedFlamingos(ids: ReadonlySet<string>): void {
+    if (this.isDisposed) return;
+    this.landmarks.setCollectedFlamingos(ids);
+  }
+
+  setRaceCheckpoint(currentPos: Vec3 | null, nextPos: Vec3 | null): void {
+    if (this.isDisposed) return;
+    this.landmarks.setRaceCheckpoint(currentPos, nextPos);
+  }
+
   getDistrictAt(worldX: number, worldZ: number): DistrictId {
     return computeDistrictAt(worldX, worldZ);
   }

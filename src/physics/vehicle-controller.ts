@@ -254,6 +254,44 @@ export class RaycastVehicleController {
     }
   }
 
+  teleport(position: Vec3, rotation: Quat, groundY: number): void {
+    this.pos.x = position.x;
+    this.pos.y = Math.max(position.y, groundY + 0.85);
+    this.pos.z = position.z;
+    this.rot.x = rotation.x;
+    this.rot.y = rotation.y;
+    this.rot.z = rotation.z;
+    this.rot.w = rotation.w;
+    normalizeQuat(this.rot);
+
+    this.linvel.x = 0;
+    this.linvel.y = 0;
+    this.linvel.z = 0;
+    this.angvel.x = 0;
+    this.angvel.y = 0;
+    this.angvel.z = 0;
+    this.prevForwardSpeedMs = 0;
+    this.prevLateralSpeedMs = 0;
+    this.currentSteerAngleRad = 0;
+    this.currentGear = 1;
+    this.currentRpm = 900;
+    this.isDrifting = false;
+    this.pitchTransfer = 0;
+    this.rollTransfer = 0;
+    this.wheelContacts.fill(false);
+    this.wheelCompressions.fill(0);
+    this.prevWheelCompression.fill(0);
+
+    if (this.rapierBody !== null) {
+      this.rapierBody.setTranslation(this.pos, true);
+      this.rapierBody.setRotation(this.rot, true);
+      this.rapierBody.setLinvel(this.linvel, true);
+      this.rapierBody.setAngvel(this.angvel, true);
+      this.rapierBody.resetForces(true);
+      this.rapierBody.resetTorques(true);
+    }
+  }
+
   getPosition(): Vec3 {
     return { x: this.pos.x, y: this.pos.y, z: this.pos.z };
   }

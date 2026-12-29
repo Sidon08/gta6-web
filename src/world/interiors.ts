@@ -14,7 +14,7 @@ import type {
   InteriorId,
   Vec3,
 } from '../core/contracts/index.js';
-import { createNeonSignMesh } from './procedural-buildings.js';
+import { createNeonSignMesh, mergeSimpleBufferGeometries } from './procedural-buildings.js';
 import { ProceduralMaterialPalette } from './procedural-textures.js';
 import { LAND_ELEVATION_Y, SIDEWALK_STEP_Y } from './terrain.js';
 
@@ -94,39 +94,45 @@ export class SeamlessInteriorManager {
     const wallMat = palette.getStandardMaterial('art_deco_cream', 502);
     const accentMat = palette.getStandardMaterial('art_deco_pink', 503);
 
-    // Floor & ceiling
+    // Floor
     const floor = new THREE.Mesh(new THREE.BoxGeometry(w, 0.2, d), floorMat);
     floor.position.set(cx, FLOOR_Y - 0.1, cz);
     floor.receiveShadow = true;
     group.add(floor);
 
-    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(w, 0.25, d), wallMat);
-    ceiling.position.set(cx, FLOOR_Y + h, cz);
-    group.add(ceiling);
+    // Merged ceiling + Back (-X), North (-Z), South (+Z) walls (1 draw call)
+    const ceilingGeo = new THREE.BoxGeometry(w, 0.25, d);
+    ceilingGeo.translate(cx, FLOOR_Y + h, cz);
+    const backGeo = new THREE.BoxGeometry(0.35, h, d);
+    backGeo.translate(bounds.min.x, FLOOR_Y + h * 0.5, cz);
+    const northGeo = new THREE.BoxGeometry(w, h, 0.35);
+    northGeo.translate(cx, FLOOR_Y + h * 0.5, bounds.min.z);
+    const southGeo = new THREE.BoxGeometry(w, h, 0.35);
+    southGeo.translate(cx, FLOOR_Y + h * 0.5, bounds.max.z);
+    const wallsMesh = new THREE.Mesh(
+      mergeSimpleBufferGeometries([ceilingGeo, backGeo, northGeo, southGeo]),
+      wallMat
+    );
+    ceilingGeo.dispose();
+    backGeo.dispose();
+    northGeo.dispose();
+    southGeo.dispose();
+    group.add(wallsMesh);
 
-    // Back (-X), North (-Z), South (+Z) walls
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.35, h, d), wallMat);
-    backWall.position.set(bounds.min.x, FLOOR_Y + h * 0.5, cz);
-    group.add(backWall);
-
-    const northWall = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.35), wallMat);
-    northWall.position.set(cx, FLOOR_Y + h * 0.5, bounds.min.z);
-    group.add(northWall);
-
-    const southWall = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.35), wallMat);
-    southWall.position.set(cx, FLOOR_Y + h * 0.5, bounds.max.z);
-    group.add(southWall);
-
-    // Front (+X) split walls leaving wide 5m seamless walk-in portal at Z=48
+    // Front (+X) split walls leaving wide 5m seamless walk-in portal at Z=48 (merged 1 draw call)
     const portalZ = entrancePosition.z;
     const wingLen = (d - 5) * 0.5;
-    const frontLeft = new THREE.Mesh(new THREE.BoxGeometry(0.35, h, wingLen), accentMat);
-    frontLeft.position.set(bounds.max.x, FLOOR_Y + h * 0.5, portalZ - 2.5 - wingLen * 0.5);
-    group.add(frontLeft);
-
-    const frontRight = new THREE.Mesh(new THREE.BoxGeometry(0.35, h, wingLen), accentMat);
-    frontRight.position.set(bounds.max.x, FLOOR_Y + h * 0.5, portalZ + 2.5 + wingLen * 0.5);
-    group.add(frontRight);
+    const frontLGeo = new THREE.BoxGeometry(0.35, h, wingLen);
+    frontLGeo.translate(bounds.max.x, FLOOR_Y + h * 0.5, portalZ - 2.5 - wingLen * 0.5);
+    const frontRGeo = new THREE.BoxGeometry(0.35, h, wingLen);
+    frontRGeo.translate(bounds.max.x, FLOOR_Y + h * 0.5, portalZ + 2.5 + wingLen * 0.5);
+    const frontWalls = new THREE.Mesh(
+      mergeSimpleBufferGeometries([frontLGeo, frontRGeo]),
+      accentMat
+    );
+    frontLGeo.dispose();
+    frontRGeo.dispose();
+    group.add(frontWalls);
 
     // Save Bed
     const bedFrame = new THREE.Mesh(
