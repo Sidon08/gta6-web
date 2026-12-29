@@ -7,6 +7,21 @@
 
 import * as THREE from 'three';
 import type { IProceduralAssetFactory } from '../core/contracts/index.js';
+import { valueNoise2D } from './terrain.js';
+
+function seamlessNoise2D(u: number, v: number, freq: number, seedOffset: number): number {
+  const x0 = u * freq + seedOffset;
+  const y0 = v * freq + seedOffset * 0.37;
+  const x1 = (u - 1) * freq + seedOffset;
+  const y1 = (v - 1) * freq + seedOffset * 0.37;
+  const n00 = valueNoise2D(x0, y0);
+  const n10 = valueNoise2D(x1, y0);
+  const n01 = valueNoise2D(x0, y1);
+  const n11 = valueNoise2D(x1, y1);
+  const nx0 = n00 * (1 - u) + n10 * u;
+  const nx1 = n01 * (1 - u) + n11 * u;
+  return nx0 * (1 - v) + nx1 * v;
+}
 
 export type ProceduralMaterialKind =
   | 'wet_asphalt'
@@ -172,68 +187,68 @@ interface PaletteConfig {
 
 const MATERIAL_PALETTES: Record<ProceduralMaterialKind, PaletteConfig> = {
   wet_asphalt: {
-    baseRgb: [42, 45, 51],
-    accentRgb: [58, 62, 69],
-    baseRoughness: 0.44,
-    baseMetalness: 0.08,
-    normalStrength: 2.3,
+    baseRgb: [37, 40, 46],
+    accentRgb: [46, 50, 57],
+    baseRoughness: 0.84,
+    baseMetalness: 0.04,
+    normalStrength: 2.1,
     repeat: 8,
   },
   sidewalk_terrazzo: {
-    baseRgb: [207, 197, 180],
-    accentRgb: [226, 218, 202],
-    baseRoughness: 0.72,
-    baseMetalness: 0.02,
-    normalStrength: 1.6,
+    baseRgb: [126, 122, 115],
+    accentRgb: [142, 138, 130],
+    baseRoughness: 0.88,
+    baseMetalness: 0.01,
+    normalStrength: 1.5,
     repeat: 6,
   },
   beach_sand: {
-    baseRgb: [230, 210, 170],
-    accentRgb: [206, 180, 134],
-    baseRoughness: 0.88,
+    baseRgb: [224, 204, 166],
+    accentRgb: [198, 174, 130],
+    baseRoughness: 0.9,
     baseMetalness: 0.0,
-    normalStrength: 2.4,
+    normalStrength: 2.2,
     repeat: 10,
   },
   art_deco_pink: {
-    baseRgb: [242, 188, 196],
-    accentRgb: [255, 232, 236],
-    baseRoughness: 0.68,
-    baseMetalness: 0.05,
-    normalStrength: 1.2,
+    baseRgb: [212, 201, 192],
+    accentRgb: [230, 222, 214],
+    baseRoughness: 0.72,
+    baseMetalness: 0.03,
+    normalStrength: 1.1,
     repeat: 2,
   },
   art_deco_turquoise: {
-    baseRgb: [134, 212, 202],
-    accentRgb: [226, 250, 246],
-    baseRoughness: 0.64,
-    baseMetalness: 0.06,
-    normalStrength: 1.2,
-    repeat: 2,
-  },
-  art_deco_cream: {
-    baseRgb: [246, 238, 220],
-    accentRgb: [255, 251, 242],
-    baseRoughness: 0.68,
+    baseRgb: [169, 196, 191],
+    accentRgb: [214, 230, 226],
+    baseRoughness: 0.7,
     baseMetalness: 0.04,
     normalStrength: 1.1,
     repeat: 2,
   },
+  art_deco_cream: {
+    baseRgb: [226, 215, 197],
+    accentRgb: [240, 232, 218],
+    baseRoughness: 0.72,
+    baseMetalness: 0.03,
+    normalStrength: 1.0,
+    repeat: 2,
+  },
   art_deco_coral: {
-    baseRgb: [232, 146, 118],
-    accentRgb: [252, 210, 188],
-    baseRoughness: 0.64,
-    baseMetalness: 0.05,
-    normalStrength: 1.2,
+    baseRgb: [216, 167, 151],
+    accentRgb: [236, 205, 192],
+    baseRoughness: 0.7,
+    baseMetalness: 0.03,
+    normalStrength: 1.1,
     repeat: 2,
   },
   downtown_glass: {
-    baseRgb: [36, 62, 86],
-    accentRgb: [110, 168, 204],
-    baseRoughness: 0.12,
-    baseMetalness: 0.86,
-    normalStrength: 1.8,
-    repeat: 4,
+    baseRgb: [22, 38, 56],
+    accentRgb: [35, 59, 86],
+    baseRoughness: 0.14,
+    baseMetalness: 0.84,
+    normalStrength: 1.5,
+    repeat: 2,
   },
   bridge_concrete: {
     baseRgb: [152, 156, 162],
@@ -349,27 +364,37 @@ export function generateProceduralPBRTextures(
       let eb = 0;
 
       if (kind === 'wet_asphalt') {
-        const puddle = Math.sin(sx * 0.09 + seed) * Math.cos(sy * 0.08) > 0.42;
+        const u = sx / 128;
+        const v = sy / 128;
+        // Seamless multi-octave organic FBM dampness variation (zero periodic grid/polka dots)
+        const fbm =
+          seamlessNoise2D(u, v, 5, seed * 0.11) * 0.58 +
+          seamlessNoise2D(u, v, 11, seed * 0.23 + 7.1) * 0.28 +
+          seamlessNoise2D(u, v, 23, seed * 0.37 + 19.3) * 0.14;
         const tireWear =
-          Math.exp(-Math.pow((sx - 34) * 0.14, 2)) + Math.exp(-Math.pow((sx - 94) * 0.14, 2));
-        const crackWave = Math.abs(Math.sin(sx * 0.12 + Math.cos(sy * 0.07) * 2.5));
-        const tarCrack = crackWave < 0.035 && Math.sin(sy * 0.04 + sx * 0.02) > 0.1;
-        const aggregate = (n - 0.5) * 22;
-        r = clampByte(r + aggregate - tireWear * 6 - (puddle ? 11 : 0) - (tarCrack ? 16 : 0));
-        g = clampByte(g + aggregate - tireWear * 6 - (puddle ? 11 : 0) - (tarCrack ? 16 : 0));
-        b = clampByte(b + aggregate - tireWear * 5 - (puddle ? 7 : 0) - (tarCrack ? 14 : 0));
-        rough = puddle ? 0.05 : tarCrack ? 0.22 : Math.max(0.28, 0.48 - tireWear * 0.14 + (n - 0.5) * 0.12);
-        h = puddle ? 0.46 : tarCrack ? 0.2 : 0.5 + (n - 0.5) * 0.38;
+          Math.exp(-Math.pow((sx - 34) * 0.11, 2)) + Math.exp(-Math.pow((sx - 94) * 0.11, 2));
+        const dampStreak = Math.max(0, (fbm - 0.62) / 0.22) * (0.45 + 0.55 * tireWear);
+        const crackNoise = seamlessNoise2D(u, v, 8, seed * 0.07 + 3.4);
+        const tarCrack = Math.abs(crackNoise - 0.5) < 0.011 && fbm > 0.44;
+        const grit = (n - 0.5) * 16 + (seamlessNoise2D(u, v, 31, 41.2) - 0.5) * 8;
+        const shadeDelta = grit - tireWear * 5 - dampStreak * 7 - (tarCrack ? 14 : 0);
+        r = clampByte(r + shadeDelta);
+        g = clampByte(g + shadeDelta);
+        b = clampByte(b + shadeDelta + dampStreak * 1.5);
+        rough = tarCrack
+          ? 0.45
+          : Math.max(0.36, Math.min(0.93, 0.85 - tireWear * 0.08 - dampStreak * 0.42 + (n - 0.5) * 0.07));
+        h = tarCrack ? 0.24 : 0.5 + (n - 0.5) * 0.34 - dampStreak * 0.05;
       } else if (kind === 'sidewalk_terrazzo') {
         const joint = (sx % 32) < 1.5 || (sy % 32) < 1.5;
-        const curbGrime = sy < 6 || sy > 122 ? -14 : 0;
-        const fleck = n > 0.92 ? 18 : n < 0.08 ? -16 : (n - 0.5) * 14;
-        const mix = (joint ? -30 : fleck) + curbGrime;
+        const curbGrime = sy < 6 || sy > 122 ? -12 : 0;
+        const fleck = n > 0.92 ? 12 : n < 0.08 ? -12 : (n - 0.5) * 10;
+        const mix = (joint ? -26 : fleck) + curbGrime;
         r = clampByte(r + mix);
         g = clampByte(g + mix);
         b = clampByte(b + mix);
-        rough = joint ? 0.88 : 0.66 + (n - 0.5) * 0.1;
-        h = joint ? 0.22 : 0.56 + (n - 0.5) * 0.12;
+        rough = joint ? 0.94 : 0.88 + (n - 0.5) * 0.06;
+        h = joint ? 0.24 : 0.56 + (n - 0.5) * 0.12;
       } else if (kind === 'beach_sand') {
         const ripple = Math.sin(sy * 0.24 + Math.sin(sx * 0.08) * 1.5) * 0.5 + 0.5;
         const wetGrad = sx > 96 ? (sx - 96) / 32 : 0;
@@ -381,41 +406,51 @@ export function generateProceduralPBRTextures(
         h = 0.4 + ripple * 0.35 + (n - 0.5) * 0.14;
       } else if (kind === 'downtown_glass') {
         const mullionX = (sx % 16) < 1.8;
-        const mullionY = (sy % 32) < 2.6;
-        if (mullionX || mullionY) {
-          r = 26;
-          g = 32;
-          b = 40;
-          rough = 0.45;
-          metal = 0.72;
-          h = 0.74;
+        const spandrelY = (sy % 32) < 5.5;
+        if (mullionX) {
+          // Crisp dark anodized aluminum vertical mullion
+          r = 16;
+          g = 21;
+          b = 29;
+          rough = 0.42;
+          metal = 0.78;
+          h = 0.78;
+        } else if (spandrelY) {
+          // Muted architectural precast spandrel band between floors
+          const spGrain = (n - 0.5) * 8;
+          r = clampByte(45 + spGrain);
+          g = clampByte(53 + spGrain);
+          b = clampByte(64 + spGrain);
+          rough = 0.68;
+          metal = 0.22;
+          h = 0.68;
         } else {
           const paneX = Math.floor(sx / 16);
           const paneY = Math.floor(sy / 32);
           const paneHash = ((paneX * 37 + paneY * 73 + seed * 13) >>> 0) % 100;
-          const blindSlat = (sy % 4) < 1.2 && paneHash % 3 === 0 ? 0.78 : 1.0;
-          const panelTone = (paneHash % 5) * 8;
-          r = clampByte((palette.baseRgb[0] + panelTone) * blindSlat);
-          g = clampByte((palette.baseRgb[1] + panelTone * 1.4) * blindSlat);
-          b = clampByte((palette.baseRgb[2] + panelTone * 1.8) * blindSlat);
-          rough = 0.08;
-          metal = 0.92;
-          h = 0.38;
-          if (paneHash < 46) {
-            const depth = 0.65 + 0.35 * ((sy % 32) / 32);
-            const slatDim = blindSlat < 1 ? 0.45 : 1.0;
-            if (paneHash < 8) {
-              er = clampByte(54 * depth * slatDim);
-              eg = clampByte(226 * depth * slatDim);
-              eb = clampByte(248 * depth * slatDim);
-            } else if (paneHash < 14) {
-              er = clampByte(255 * depth * slatDim);
-              eg = clampByte(112 * depth * slatDim);
-              eb = clampByte(178 * depth * slatDim);
+          const blindSlat = (sy % 4) < 1.2 && paneHash % 3 === 0 ? 0.86 : 1.0;
+          const skyGrad = 0.85 + 0.3 * (1 - (sy % 32) / 32);
+          const panelTone = (paneHash % 4) * 4;
+          r = clampByte((palette.baseRgb[0] + panelTone) * blindSlat * skyGrad);
+          g = clampByte((palette.baseRgb[1] + panelTone * 1.3) * blindSlat * skyGrad);
+          b = clampByte((palette.baseRgb[2] + panelTone * 1.7) * blindSlat * skyGrad);
+          rough = 0.09;
+          metal = 0.88;
+          h = 0.34;
+          // Restrained warm amber & soft cool-white office interiors (~16% of panes, zero neon stripes)
+          if (paneHash < 16) {
+            const depth = 0.6 + 0.4 * ((sy % 32) / 32);
+            const slatDim = blindSlat < 1 ? 0.52 : 1.0;
+            if (paneHash < 5) {
+              // Soft cool-white fluorescent office bay
+              er = clampByte(205 * depth * slatDim);
+              eg = clampByte(218 * depth * slatDim);
+              eb = clampByte(232 * depth * slatDim);
             } else {
-              er = clampByte(255 * depth * slatDim);
-              eg = clampByte(206 * depth * slatDim);
-              eb = clampByte(120 * depth * slatDim);
+              // Warm amber interior lamp tone
+              er = clampByte(228 * depth * slatDim);
+              eg = clampByte(188 * depth * slatDim);
+              eb = clampByte(126 * depth * slatDim);
             }
           }
         }
@@ -480,12 +515,12 @@ export function generateProceduralPBRTextures(
               rough = 0.08; // Glossy glass reflection
               metal = 0.78;
               h = 0.25; // Recessed pane
-              const winHash = ((Math.floor(sx / 32) * 29 + Math.floor(sy / 32) * 53 + seed) >>> 0) % 10;
-              if (winHash < 6) {
-                const dim = blind ? 0.45 : 1.0;
-                er = clampByte((winHash === 0 ? 72 : 255) * dim);
-                eg = clampByte((winHash === 0 ? 236 : 210) * dim);
-                eb = clampByte((winHash === 0 ? 248 : 138) * dim);
+              const winHash = ((Math.floor(sx / 32) * 29 + Math.floor(sy / 32) * 53 + seed) >>> 0) % 12;
+              if (winHash < 2) {
+                const dim = blind ? 0.48 : 0.85;
+                er = clampByte((winHash === 0 ? 210 : 232) * dim);
+                eg = clampByte((winHash === 0 ? 220 : 192) * dim);
+                eb = clampByte((winHash === 0 ? 232 : 132) * dim);
               }
             }
           }
@@ -734,8 +769,8 @@ export function createGroundContactShadowTexture(): THREE.Texture {
       size * 0.5,
       size * 0.48
     );
-    grad.addColorStop(0, 'rgba(6, 8, 12, 0.72)');
-    grad.addColorStop(0.55, 'rgba(6, 8, 12, 0.36)');
+    grad.addColorStop(0, 'rgba(6, 8, 12, 0.78)');
+    grad.addColorStop(0.55, 'rgba(6, 8, 12, 0.42)');
     grad.addColorStop(1, 'rgba(6, 8, 12, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
@@ -751,7 +786,7 @@ export function createGroundContactShadowTexture(): THREE.Texture {
         const dx = (x - s * 0.5) / (s * 0.5);
         const dy = (y - s * 0.5) / (s * 0.5);
         const d = Math.min(1, Math.hypot(dx, dy));
-        const alpha = clampByte((1 - d) * (1 - d) * 180);
+        const alpha = clampByte((1 - d) * (1 - d) * 200);
         const idx = (y * s + x) * 4;
         data[idx] = 6;
         data[idx + 1] = 8;
@@ -807,16 +842,16 @@ export class ProceduralMaterialPalette {
           ? {
               emissiveMap: tex.emissiveMap,
               emissive: new THREE.Color(0xffffff),
-              emissiveIntensity: 1.35,
+              emissiveIntensity: 0.72,
             }
           : isArtDeco && tex.emissiveMap
             ? {
                 emissiveMap: tex.emissiveMap,
                 emissive: pastelTint.clone().lerp(new THREE.Color(0xffe6b8), 0.72),
-                emissiveIntensity: 0.75,
+                emissiveIntensity: 0.46,
               }
             : isArtDeco
-              ? { emissive: pastelTint, emissiveIntensity: 0.14 }
+              ? { emissive: pastelTint, emissiveIntensity: 0.06 }
               : {}),
       });
       this.materials.set(key, mat);

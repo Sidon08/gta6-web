@@ -73,8 +73,12 @@ interface ChunkBlueprint {
   readonly crosswalks: PlacementTransform[];
 }
 
-const HERO_DETAIL_RADIUS_METERS = 24;
+const HERO_DETAIL_RADIUS_METERS = 78;
 const LOD2_DRAW_RADIUS_METERS = 660;
+
+const HLOD_VICE_TINTS = [0xdcd2c2, 0xcbc2b4, 0xd4b6a7, 0xbfd0cc] as const;
+const HLOD_DOWNTOWN_TINTS = [0x586b80, 0x48586a, 0x6f7c8a, 0x63727d] as const;
+const DECO_INSTANCE_TINTS = [0xe6dac7, 0xd6cfc4, 0xdcb8aa, 0xbed2ce] as const;
 
 interface ChunkRuntimeEntry {
   descriptor: ChunkDescriptor;
@@ -426,6 +430,7 @@ export class QuadtreeChunkStreamer {
   private readonly sharedHlodSkylineMaterial: THREE.MeshStandardMaterial;
   private readonly hlodSkylineGeometry: THREE.BufferGeometry;
   private readonly dummyMatrix = new THREE.Object3D();
+  private readonly tmpColor = new THREE.Color();
 
   private activeCount = 0;
   private instancedDirty = true;
@@ -449,12 +454,13 @@ export class QuadtreeChunkStreamer {
       roughness: 0.62,
       metalness: 0.14,
     });
+    const hlodCreamTex = palette.getTextureSet('art_deco_cream', 905);
     this.sharedHlodSkylineMaterial = new THREE.MeshStandardMaterial({
-      color: 0xd9b3dd,
-      emissive: 0x452152,
-      emissiveIntensity: 0.28,
-      roughness: 0.55,
-      metalness: 0.28,
+      color: 0xffffff,
+      map: hlodCreamTex.map,
+      normalMap: hlodCreamTex.normalMap,
+      roughness: 0.78,
+      metalness: 0.16,
     });
     this.hlodSkylineGeometry = createClusteredSkylineHlodGeometry();
 
@@ -491,7 +497,7 @@ export class QuadtreeChunkStreamer {
     unitBox.translate(0, 0.5, 0);
     this.decoBuildingInstanced = new THREE.InstancedMesh(
       unitBox,
-      palette.getStandardMaterial('art_deco_pink', 901),
+      palette.getStandardMaterial('art_deco_cream', 901),
       256
     );
     this.downtownTowerInstanced = new THREE.InstancedMesh(
@@ -501,6 +507,11 @@ export class QuadtreeChunkStreamer {
     );
     this.decoBuildingInstanced.frustumCulled = false;
     this.downtownTowerInstanced.frustumCulled = false;
+    // Pre-allocate instanceColor buffer for all 256 slots before first WebGPU render
+    this.tmpColor.setHex(0xe6dac7);
+    for (let i = 0; i < 256; i++) {
+      this.decoBuildingInstanced.setColorAt(i, this.tmpColor);
+    }
 
     const stripeGeo = new THREE.BoxGeometry(1, 1, 1);
     this.yellowStripeInstanced = new THREE.InstancedMesh(
@@ -544,6 +555,11 @@ export class QuadtreeChunkStreamer {
       256
     );
     this.hlodSkylineInstanced.frustumCulled = false;
+    // Pre-allocate instanceColor buffer for all 256 slots before first WebGPU render
+    this.tmpColor.setHex(0xdcd2c2);
+    for (let i = 0; i < 256; i++) {
+      this.hlodSkylineInstanced.setColorAt(i, this.tmpColor);
+    }
 
     const lod1TileGeo = new THREE.BoxGeometry(96, 0.4, 96);
     this.lod1LandTerrainInstanced = new THREE.InstancedMesh(
@@ -704,8 +720,14 @@ export class QuadtreeChunkStreamer {
       const isSkylineLand =
         entry.descriptor.district === 'vice_strip' ||
         entry.descriptor.district === 'downtown_island';
+      const chunkCenterX =
+        (entry.descriptor.bounds.min.x + entry.descriptor.bounds.max.x) * 0.5;
+      // Keep beach, boardwalk, pier & Ferris wheel area (X >= 260) free of HLOD skyline silhouettes
       const wantRenderHlod =
-        targetLod === 2 && isSkylineLand && dist <= LOD2_DRAW_RADIUS_METERS;
+        targetLod === 2 &&
+        isSkylineLand &&
+        chunkCenterX < 260 &&
+        dist <= LOD2_DRAW_RADIUS_METERS;
 
       if (
         prevState !== 'active' ||
@@ -977,6 +999,13 @@ export class QuadtreeChunkStreamer {
           this.dummyMatrix.scale.set(1, blockHeight, 1);
           this.dummyMatrix.updateMatrix();
           this.hlodSkylineInstanced.setMatrixAt(hlodCount, this.dummyMatrix.matrix);
+          const tintPool =
+            entry.descriptor.district === 'downtown_island'
+              ? HLOD_DOWNTOWN_TINTS
+              : HLOD_VICE_TINTS;
+          const tintIdx = Math.abs(Math.round(cx * 0.13 + cz * 0.29)) % tintPool.length;
+          this.tmpColor.setHex(tintPool[tintIdx] ?? 0xdcd2c2);
+          this.hlodSkylineInstanced.setColorAt(hlodCount, this.tmpColor);
           hlodCount++;
         }
         continue;
@@ -1061,6 +1090,9 @@ export class QuadtreeChunkStreamer {
           this.dummyMatrix.scale.set(d.scaleX, d.scaleY, d.scaleZ);
           this.dummyMatrix.updateMatrix();
           this.decoBuildingInstanced.setMatrixAt(decoCount, this.dummyMatrix.matrix);
+          const decoTintIdx = Math.abs(Math.round(d.x * 0.17 + d.z * 0.31)) % DECO_INSTANCE_TINTS.length;
+          this.tmpColor.setHex(DECO_INSTANCE_TINTS[decoTintIdx] ?? 0xe6dac7);
+          this.decoBuildingInstanced.setColorAt(decoCount, this.tmpColor);
           decoCount++;
         }
         for (const t of bp.downtownBlocks) {
@@ -1092,11 +1124,17 @@ export class QuadtreeChunkStreamer {
     this.lampPoleInstanced.instanceMatrix.needsUpdate = true;
     this.lampBulbInstanced.instanceMatrix.needsUpdate = true;
     this.decoBuildingInstanced.instanceMatrix.needsUpdate = true;
+    if (this.decoBuildingInstanced.instanceColor) {
+      this.decoBuildingInstanced.instanceColor.needsUpdate = true;
+    }
     this.downtownTowerInstanced.instanceMatrix.needsUpdate = true;
     this.yellowStripeInstanced.instanceMatrix.needsUpdate = true;
     this.whiteDashInstanced.instanceMatrix.needsUpdate = true;
     this.crosswalkInstanced.instanceMatrix.needsUpdate = true;
     this.hlodSkylineInstanced.instanceMatrix.needsUpdate = true;
+    if (this.hlodSkylineInstanced.instanceColor) {
+      this.hlodSkylineInstanced.instanceColor.needsUpdate = true;
+    }
     this.lod1LandTerrainInstanced.instanceMatrix.needsUpdate = true;
   }
 

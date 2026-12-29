@@ -87,7 +87,7 @@ const SKY_KEYFRAMES: readonly SkyKeyframe[] = [
     mid: new THREE.Color(0x5d92c9),
     horizon: new THREE.Color(0xffba78),
     sunColor: new THREE.Color(0xffd7a3),
-    sunIntensity: 2.85,
+    sunIntensity: 2.45,
     hemiSky: new THREE.Color(0x8fbce8),
     hemiGround: new THREE.Color(0x25262b),
     hemiIntensity: 0.95,
@@ -262,8 +262,8 @@ const RAIN_PARTICLE_COUNT = 2200;
 const RAIN_VOLUME_XZ = 30;
 const RAIN_VOLUME_Y = 20;
 
-const CLOUD_COUNT = 64;
-const CLOUD_WRAP_XZ = 950;
+const CLOUD_COUNT = 96;
+const CLOUD_WRAP_XZ = 980;
 const ENV_WIDTH = 512;
 const ENV_HEIGHT = 256;
 
@@ -608,19 +608,19 @@ export class AtmosphereController {
       const r2 = h2 - Math.floor(h2);
       const r3 = h3 - Math.floor(h3);
 
-      const cx = (r1 * 2 - 1) * 880;
-      const cy = 180 + r2 * 65;
-      const cz = (r3 * 2 - 1) * 880;
+      const cx = (r1 * 2 - 1) * 920;
+      const cy = 165 + r2 * 85;
+      const cz = (r3 * 2 - 1) * 920;
       this.cloudPositions[idx] = cx;
       this.cloudPositions[idx + 1] = cy;
       this.cloudPositions[idx + 2] = cz;
 
-      const sx = 64 + r2 * 82;
-      const sy = 24 + r3 * 26;
+      const sx = 85 + r2 * 100;
+      const sy = 28 + r3 * 30;
       this.cloudScales[idx] = sx;
       this.cloudScales[idx + 1] = sy;
       this.cloudScales[idx + 2] = 1;
-      this.cloudSpeedFactors[i] = 0.72 + r1 * 0.56;
+      this.cloudSpeedFactors[i] = 0.68 + r1 * 0.6;
 
       this.cloudDummy.position.set(cx, cy, cz);
       this.cloudDummy.scale.set(sx, sy, 1);
@@ -646,7 +646,7 @@ export class AtmosphereController {
     this.envTexture.minFilter = THREE.LinearFilter;
     this.envTexture.generateMipmaps = false;
     this.scene.environment = this.envTexture;
-    this.scene.environmentIntensity = 1.55;
+    this.scene.environmentIntensity = 1.1;
 
     this.evaluateDayNightLighting(new THREE.Vector3(0, 0, 0));
     this.updateEnvironmentTexture(true);

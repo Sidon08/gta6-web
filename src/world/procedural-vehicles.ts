@@ -40,39 +40,41 @@ function createExtrudedBodyShell(
   bodyHeight: number,
   bodyLen: number
 ): THREE.BufferGeometry {
-  const halfL = bodyLen * 0.47;
-  const baseH = 0.28;
-  const beltH = baseH + bodyHeight * 0.72;
+  const halfL = bodyLen * 0.465;
+  const baseH = 0.21;
+  const beltH = baseH + bodyHeight * 0.74;
   const noseH =
-    vehicleClass === 'supercar' || vehicleClass === 'sports_classic' ? beltH - 0.14 : beltH - 0.04;
-  const tailH = vehicleClass === 'suv' ? beltH + 0.48 : beltH + 0.04;
+    vehicleClass === 'supercar' || vehicleClass === 'sports_classic' ? beltH - 0.16 : beltH - 0.07;
+  const tailH = vehicleClass === 'suv' ? beltH + 0.44 : beltH + 0.02;
   const roofH =
     vehicleClass === 'suv'
-      ? beltH + 0.58
+      ? beltH + 0.54
       : vehicleClass === 'supercar'
-        ? beltH + 0.36
-        : beltH + 0.46;
+        ? beltH + 0.34
+        : beltH + 0.42;
 
   // Profile drawn in (z_forward, y_up) — after rotateY(-PI/2), X becomes +Z forward
   const shape = new THREE.Shape();
-  shape.moveTo(-halfL, baseH);
-  shape.lineTo(halfL, baseH);
-  shape.lineTo(halfL, noseH);
-  shape.lineTo(halfL * 0.46, beltH);
-  shape.lineTo(halfL * 0.14, roofH);
-  shape.lineTo(-halfL * 0.48, roofH);
-  shape.lineTo(-halfL * 0.88, tailH);
+  shape.moveTo(-halfL * 0.96, baseH);
+  shape.lineTo(halfL * 0.94, baseH);
+  shape.lineTo(halfL, baseH + 0.12);
+  shape.lineTo(halfL * 0.96, noseH);
+  shape.lineTo(halfL * 0.44, beltH);
+  shape.lineTo(halfL * 0.12, roofH);
+  shape.lineTo(-halfL * 0.44, roofH);
+  shape.lineTo(-halfL * 0.86, tailH);
   shape.lineTo(-halfL, beltH * 0.92);
+  shape.lineTo(-halfL * 0.97, baseH + 0.1);
   shape.closePath();
 
-  const depth = bodyWidth * 0.84;
+  const depth = bodyWidth * 0.86;
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth,
     bevelEnabled: true,
-    bevelThickness: 0.07,
-    bevelSize: 0.055,
+    bevelThickness: 0.055,
+    bevelSize: 0.048,
     bevelSegments: 2,
-    curveSegments: 4,
+    curveSegments: 5,
   });
   geo.translate(0, 0, -depth * 0.5);
   geo.rotateY(-Math.PI * 0.5);
@@ -97,7 +99,7 @@ function getContactShadowMaterial(): THREE.MeshBasicMaterial {
     cachedContactShadowMat = new THREE.MeshBasicMaterial({
       map: createGroundContactShadowTexture(),
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -258,86 +260,90 @@ export function createProceduralVehicleMesh(
     metalness: 0.94,
   });
 
-  const cabinLen = isSuv ? bodyLen * 0.54 : bodyLen * 0.4;
-  const cabinHeight = isSuv ? 0.56 : 0.4;
-  const cabinY = 0.66 + bodyHeight * 0.45 + cabinHeight * 0.36;
+  const beltY = 0.21 + bodyHeight * 0.74;
+  const roofY =
+    isSuv ? beltY + 0.54 : isSupercar ? beltY + 0.34 : beltY + 0.42;
+  const cabinLen = isSuv ? bodyLen * 0.48 : bodyLen * 0.36;
+  const cabinHeight = Math.max(0.24, (roofY - beltY) * 0.78);
+  const cabinY = beltY + cabinHeight * 0.46;
 
   const shellGeo = createExtrudedBodyShell(vehicleClass, bodyWidth, bodyHeight, bodyLen);
-  const hoodGeo = new THREE.BoxGeometry(bodyWidth * 0.84, bodyHeight * 0.16, bodyLen * 0.32);
-  hoodGeo.rotateX(0.095);
-  hoodGeo.translate(0, 0.64 + bodyHeight * 0.4, bodyLen * 0.28);
+  const hoodGeo = new THREE.BoxGeometry(bodyWidth * 0.78, 0.08, bodyLen * 0.28);
+  hoodGeo.rotateX(0.11);
+  hoodGeo.translate(0, beltY - 0.04, bodyLen * 0.29);
 
-  const trunkGeo = new THREE.BoxGeometry(bodyWidth * 0.84, bodyHeight * 0.16, bodyLen * 0.22);
-  trunkGeo.rotateX(-0.05);
-  trunkGeo.translate(0, 0.64 + bodyHeight * 0.42, -bodyLen * 0.34);
+  const trunkGeo = new THREE.BoxGeometry(bodyWidth * 0.78, 0.08, bodyLen * 0.18);
+  trunkGeo.rotateX(-0.04);
+  trunkGeo.translate(0, beltY - 0.02, -bodyLen * 0.34);
 
-  const doorFlGeo = new THREE.BoxGeometry(0.08, bodyHeight * 0.72, bodyLen * 0.36);
-  doorFlGeo.translate(-bodyWidth * 0.48, 0.64, 0.02);
+  const doorFlGeo = new THREE.BoxGeometry(0.06, bodyHeight * 0.64, bodyLen * 0.34);
+  doorFlGeo.translate(-bodyWidth * 0.465, 0.24 + bodyHeight * 0.36, 0.02);
 
-  const doorFrGeo = new THREE.BoxGeometry(0.08, bodyHeight * 0.72, bodyLen * 0.36);
-  doorFrGeo.translate(bodyWidth * 0.48, 0.64, 0.02);
+  const doorFrGeo = new THREE.BoxGeometry(0.06, bodyHeight * 0.64, bodyLen * 0.34);
+  doorFrGeo.translate(bodyWidth * 0.465, 0.24 + bodyHeight * 0.36, 0.02);
 
   const trimParts: THREE.BufferGeometry[] = [];
-  for (const ax of [-bodyWidth * 0.48, bodyWidth * 0.48]) {
+  for (const ax of [-bodyWidth * 0.46, bodyWidth * 0.46]) {
     for (const az of [bodyLen * 0.32, -bodyLen * 0.32]) {
-      const arch = new THREE.BoxGeometry(0.14, 0.24, 0.86);
-      arch.translate(ax, 0.6, az);
+      const arch = new THREE.BoxGeometry(0.11, 0.16, 0.82);
+      arch.translate(ax, 0.49, az);
       trimParts.push(arch);
     }
-    const mirror = new THREE.BoxGeometry(0.16, 0.09, 0.13);
-    mirror.translate(ax * 1.09, 0.76 + bodyHeight * 0.45, bodyLen * 0.12);
+    const mirror = new THREE.BoxGeometry(0.14, 0.075, 0.12);
+    mirror.translate(ax * 1.08, beltY + 0.07, bodyLen * 0.14);
     trimParts.push(mirror);
   }
-  // Rear lower aerodynamic diffuser
-  const diffuser = new THREE.BoxGeometry(bodyWidth * 0.78, 0.14, 0.18);
-  diffuser.translate(0, 0.3, -bodyLen * 0.48);
+  // Rear lower integrated diffuser (tucked cleanly under tail)
+  const diffuser = new THREE.BoxGeometry(bodyWidth * 0.74, 0.11, 0.12);
+  diffuser.translate(0, 0.22, -bodyLen * 0.455);
   trimParts.push(diffuser);
   if (isSupercar) {
     for (const px of [-bodyWidth * 0.28, bodyWidth * 0.28]) {
-      const pylon = new THREE.BoxGeometry(0.06, 0.22, 0.16);
-      pylon.translate(px, 0.66 + bodyHeight * 0.5 + 0.1, -bodyLen * 0.44);
+      const pylon = new THREE.BoxGeometry(0.055, 0.18, 0.14);
+      pylon.translate(px, beltY + 0.08, -bodyLen * 0.42);
       trimParts.push(pylon);
     }
   }
   if (isMuscle) {
-    const louver = new THREE.BoxGeometry(bodyWidth * 0.72, 0.06, 0.68);
+    const louver = new THREE.BoxGeometry(bodyWidth * 0.68, 0.05, 0.6);
     louver.rotateX(0.32);
-    louver.translate(0, cabinY + 0.12, -bodyLen * 0.28);
+    louver.translate(0, cabinY + 0.06, -bodyLen * 0.26);
     trimParts.push(louver);
   }
 
   // Quad chrome exhausts
   const chromeParts: THREE.BufferGeometry[] = [];
-  for (const ex of [-bodyWidth * 0.3, -bodyWidth * 0.2, bodyWidth * 0.2, bodyWidth * 0.3]) {
-    const pipe = new THREE.CylinderGeometry(0.044, 0.044, 0.18, 8);
+  for (const ex of [-bodyWidth * 0.28, -bodyWidth * 0.18, bodyWidth * 0.18, bodyWidth * 0.28]) {
+    const pipe = new THREE.CylinderGeometry(0.04, 0.04, 0.14, 8);
     pipe.rotateX(Math.PI * 0.5);
-    pipe.translate(ex, 0.31, -bodyLen * 0.52);
+    pipe.translate(ex, 0.23, -bodyLen * 0.475);
     chromeParts.push(pipe);
   }
   if (isMuscle) {
-    const scoop = new THREE.BoxGeometry(0.45, 0.2, 0.65);
-    scoop.translate(0, 0.64 + bodyHeight * 0.52 + 0.08, bodyLen * 0.26);
+    const scoop = new THREE.BoxGeometry(0.4, 0.14, 0.56);
+    scoop.translate(0, beltY + 0.04, bodyLen * 0.26);
     chromeParts.push(scoop);
   }
 
-  const frontBumperGeo = new THREE.BoxGeometry(bodyWidth + 0.06, 0.22, 0.22);
-  frontBumperGeo.translate(0, 0.4, bodyLen * 0.5);
-  const rearBumperGeo = new THREE.BoxGeometry(bodyWidth + 0.06, 0.22, 0.22);
-  rearBumperGeo.translate(0, 0.4, -bodyLen * 0.5);
+  // Flush integrated bumper fascias (tucked cleanly inside chassis profile — zero snowplow overhang)
+  const frontBumperGeo = new THREE.BoxGeometry(bodyWidth * 0.88, 0.14, 0.12);
+  frontBumperGeo.translate(0, 0.27, bodyLen * 0.455);
+  const rearBumperGeo = new THREE.BoxGeometry(bodyWidth * 0.88, 0.14, 0.12);
+  rearBumperGeo.translate(0, 0.27, -bodyLen * 0.458);
 
-  const cabinGeo = new THREE.BoxGeometry(bodyWidth * 0.82, cabinHeight, cabinLen * 0.72);
-  cabinGeo.translate(0, cabinY, -0.22);
-  const windshieldGeo = new THREE.BoxGeometry(bodyWidth * 0.78, cabinHeight * 1.12, 0.08);
-  windshieldGeo.rotateX(-0.62);
-  windshieldGeo.translate(0, cabinY - 0.02, -0.22 + cabinLen * 0.42);
+  const cabinGeo = new THREE.BoxGeometry(bodyWidth * 0.89, cabinHeight, cabinLen * 0.68);
+  cabinGeo.translate(0, cabinY, -bodyLen * 0.05);
+  const windshieldGeo = new THREE.BoxGeometry(bodyWidth * 0.81, cabinHeight * 1.18, 0.07);
+  windshieldGeo.rotateX(-0.74);
+  windshieldGeo.translate(0, cabinY - 0.01, bodyLen * 0.13);
 
   // Recessed LED DRL Headlight strips + full-width rear lightbar
-  const hlLeftGeo = new THREE.BoxGeometry(0.42, 0.12, 0.08);
-  hlLeftGeo.translate(-bodyWidth * 0.32, 0.64, bodyLen * 0.48);
-  const hlRightGeo = new THREE.BoxGeometry(0.42, 0.12, 0.08);
-  hlRightGeo.translate(bodyWidth * 0.32, 0.64, bodyLen * 0.48);
-  const tailGeo = new THREE.BoxGeometry(bodyWidth * 0.88, 0.11, 0.08);
-  tailGeo.translate(0, 0.66, -bodyLen * 0.485);
+  const hlLeftGeo = new THREE.BoxGeometry(0.38, 0.1, 0.07);
+  hlLeftGeo.translate(-bodyWidth * 0.3, beltY - 0.12, bodyLen * 0.462);
+  const hlRightGeo = new THREE.BoxGeometry(0.38, 0.1, 0.07);
+  hlRightGeo.translate(bodyWidth * 0.3, beltY - 0.12, bodyLen * 0.462);
+  const tailGeo = new THREE.BoxGeometry(bodyWidth * 0.84, 0.09, 0.07);
+  tailGeo.translate(0, beltY - 0.04, -bodyLen * 0.468);
 
   if (mergeTraffic) {
     // AI Traffic mode: STRICT 4 draw calls total (merged clearcoat body+trim+glass, merged lights, merged 4-wheel mesh, ground contact shadow)
@@ -447,11 +453,11 @@ export function createProceduralVehicleMesh(
     group.add(exhaustMesh);
 
     // LEONIDA — VICE front & rear license plates merged into 1 plate mesh
-    const rearPlateGeo = new THREE.PlaneGeometry(0.46, 0.22);
+    const rearPlateGeo = new THREE.PlaneGeometry(0.44, 0.2);
     rearPlateGeo.rotateY(Math.PI);
-    rearPlateGeo.translate(0, 0.5, -bodyLen * 0.515);
-    const frontPlateGeo = new THREE.PlaneGeometry(0.46, 0.22);
-    frontPlateGeo.translate(0, 0.48, bodyLen * 0.515);
+    rearPlateGeo.translate(0, 0.4, -bodyLen * 0.478);
+    const frontPlateGeo = new THREE.PlaneGeometry(0.44, 0.2);
+    frontPlateGeo.translate(0, 0.34, bodyLen * 0.475);
     const platesMesh = new THREE.Mesh(
       mergeSimpleBufferGeometries([rearPlateGeo, frontPlateGeo]),
       getLicensePlateMaterial()
@@ -791,42 +797,58 @@ export function createProceduralCharacterMesh(
     // AI crowd / foot police: 2 draw calls total (1 merged vertex-colored body + 1 ground contact shadow)
     const parts: Array<{ geo: THREE.BufferGeometry; colorHex: number }> = [];
 
-    for (const lx of [-0.11, 0.11]) {
-      const legGeo = new THREE.CapsuleGeometry(0.078, 0.52, 3, 6);
-      legGeo.translate(lx, 0.46, 0);
+    for (const lx of [-0.105, 0.105]) {
+      const legGeo = new THREE.CapsuleGeometry(0.074, 0.5, 3, 6);
+      legGeo.translate(lx, 0.45, 0);
       parts.push({ geo: legGeo, colorHex: pantsHex });
 
-      const shoeGeo = new THREE.CapsuleGeometry(0.068, 0.1, 3, 6);
+      const shoeGeo = new THREE.CapsuleGeometry(0.06, 0.1, 3, 6);
       shoeGeo.rotateX(Math.PI * 0.5);
       shoeGeo.translate(lx, 0.06, 0.04);
-      parts.push({ geo: shoeGeo, colorHex: 0xf0f4f8 });
+      parts.push({ geo: shoeGeo, colorHex: 0xdce2ea });
     }
 
-    const torsoGeo = new THREE.CapsuleGeometry(0.18, 0.3, 3, 8);
-    torsoGeo.scale(1.08, 1.0, 0.72);
-    torsoGeo.translate(0, 1.1, 0);
+    const pelvisGeo = new THREE.CapsuleGeometry(0.145, 0.12, 3, 8);
+    pelvisGeo.rotateZ(Math.PI * 0.5);
+    pelvisGeo.scale(1.0, 0.85, 0.72);
+    pelvisGeo.translate(0, 0.86, 0);
+    parts.push({ geo: pelvisGeo, colorHex: pantsHex });
+
+    const torsoGeo = new THREE.CapsuleGeometry(0.165, 0.28, 3, 8);
+    torsoGeo.scale(1.04, 1.0, 0.7);
+    torsoGeo.translate(0, 1.08, 0);
     parts.push({ geo: torsoGeo, colorHex: shirtHex });
 
-    for (const ax of [-0.26, 0.26]) {
-      const sleeveGeo = new THREE.CapsuleGeometry(0.064, 0.1, 3, 6);
-      sleeveGeo.translate(ax, 1.24, 0);
+    const shoulderBridge = new THREE.CapsuleGeometry(0.105, 0.24, 3, 8);
+    shoulderBridge.rotateZ(Math.PI * 0.5);
+    shoulderBridge.scale(1.0, 0.85, 0.75);
+    shoulderBridge.translate(0, 1.28, 0);
+    parts.push({ geo: shoulderBridge, colorHex: shirtHex });
+
+    const neckGeo = new THREE.CylinderGeometry(0.056, 0.066, 0.14, 8);
+    neckGeo.translate(0, 1.39, 0);
+    parts.push({ geo: neckGeo, colorHex: skinHex });
+
+    for (const ax of [-0.205, 0.205]) {
+      const sleeveGeo = new THREE.CapsuleGeometry(0.062, 0.11, 3, 6);
+      sleeveGeo.translate(ax, 1.21, 0);
       parts.push({ geo: sleeveGeo, colorHex: shirtHex });
 
-      const armGeo = new THREE.CapsuleGeometry(0.052, 0.3, 3, 6);
-      armGeo.translate(ax, 0.98, 0);
+      const armGeo = new THREE.CapsuleGeometry(0.048, 0.28, 3, 6);
+      armGeo.translate(ax, 0.96, 0);
       parts.push({ geo: armGeo, colorHex: skinHex });
     }
 
-    const headGeo = new THREE.SphereGeometry(0.142, 8, 6);
+    const headGeo = new THREE.SphereGeometry(0.138, 8, 6);
     headGeo.translate(0, 1.54, 0);
     parts.push({ geo: headGeo, colorHex: skinHex });
 
     if (archetype === 'police_officer') {
-      const capGeo = new THREE.CylinderGeometry(0.15, 0.16, 0.1, 8);
+      const capGeo = new THREE.CylinderGeometry(0.146, 0.156, 0.095, 8);
       capGeo.translate(0, 1.65, 0);
       parts.push({ geo: capGeo, colorHex: shirtHex });
     } else {
-      const hairGeo = new THREE.SphereGeometry(0.15, 8, 6);
+      const hairGeo = new THREE.SphereGeometry(0.146, 8, 6);
       hairGeo.translate(0, 1.58, -0.02);
       parts.push({ geo: hairGeo, colorHex: hairHex });
     }
@@ -842,7 +864,7 @@ export function createProceduralCharacterMesh(
     group.userData.isCompactCrowd = true;
 
     const shadowPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.95, 0.95),
+      new THREE.PlaneGeometry(1.1, 1.1),
       getContactShadowMaterial()
     );
     shadowPlane.name = 'contact_shadow';
@@ -855,35 +877,32 @@ export function createProceduralCharacterMesh(
 
   const shirtMat = new THREE.MeshStandardMaterial({
     color: shirtHex,
-    roughness: 0.58,
-    emissive: new THREE.Color(shirtHex).multiplyScalar(0.08),
+    roughness: 0.62,
+    emissive: new THREE.Color(shirtHex).multiplyScalar(0.06),
   });
-  const jacketMat = new THREE.MeshStandardMaterial({
-    color: archetype === 'jason' ? 0x1d2636 : archetype === 'lucia' ? 0x291a2e : 0x242a34,
-    roughness: 0.66,
-  });
+  const jacketHex = archetype === 'jason' ? 0x1d2636 : archetype === 'lucia' ? 0x291a2e : 0x242a34;
 
   const charLimbMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.68,
   });
 
-  // Smooth Capsule Legs pivoted at hip (y = 0.82) — merged 1 draw call per leg
+  // Smooth Capsule Legs pivoted at hip (y = 0.82) with soles resting cleanly at y = 0.0
   const legSpecs: readonly [string, number][] = [
-    ['leg_l', -0.11],
-    ['leg_r', 0.11],
+    ['leg_l', -0.105],
+    ['leg_r', 0.105],
   ];
   for (const [legName, lx] of legSpecs) {
-    const legGeo = new THREE.CapsuleGeometry(0.078, 0.52, 4, 8);
-    legGeo.translate(0, -0.36, 0);
-    const shoeGeo = new THREE.CapsuleGeometry(0.068, 0.1, 4, 8);
+    const legGeo = new THREE.CapsuleGeometry(0.074, 0.5, 4, 8);
+    legGeo.translate(0, -0.37, 0);
+    const shoeGeo = new THREE.CapsuleGeometry(0.06, 0.1, 4, 8);
     shoeGeo.rotateX(Math.PI * 0.5);
     shoeGeo.translate(0, -0.76, 0.04);
 
     const legMesh = new THREE.Mesh(
       mergeColoredBufferGeometries([
         { geo: legGeo, colorHex: pantsHex },
-        { geo: shoeGeo, colorHex: 0xf0f4f8 },
+        { geo: shoeGeo, colorHex: 0xdce2ea },
       ]),
       charLimbMat
     );
@@ -895,32 +914,54 @@ export function createProceduralCharacterMesh(
     group.add(legMesh);
   }
 
-  // Smooth Capsule Torso + Jacket Collar Accent
-  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.3, 4, 10), shirtMat);
-  torso.scale.set(1.08, 1.0, 0.72);
-  torso.position.set(0, 1.1, 0);
-  torso.castShadow = true;
-  group.add(torso);
+  // Contoured Torso + Pelvis + Blended Shoulder Deltoid Bridge + Neck (1 draw call)
+  const torsoParts: Array<{ geo: THREE.BufferGeometry; colorHex: number }> = [];
+  const pelvisGeo = new THREE.CapsuleGeometry(0.145, 0.12, 4, 8);
+  pelvisGeo.rotateZ(Math.PI * 0.5);
+  pelvisGeo.scale(1.0, 0.85, 0.72);
+  pelvisGeo.translate(0, 0.86, 0);
+  torsoParts.push({ geo: pelvisGeo, colorHex: pantsHex });
+
+  const ribcageGeo = new THREE.CapsuleGeometry(0.165, 0.28, 4, 10);
+  ribcageGeo.scale(1.04, 1.0, 0.7);
+  ribcageGeo.translate(0, 1.08, 0);
+  torsoParts.push({ geo: ribcageGeo, colorHex: shirtHex });
+
+  const shoulderBridge = new THREE.CapsuleGeometry(0.105, 0.24, 4, 8);
+  shoulderBridge.rotateZ(Math.PI * 0.5);
+  shoulderBridge.scale(1.0, 0.86, 0.74);
+  shoulderBridge.translate(0, 1.28, 0);
+  torsoParts.push({ geo: shoulderBridge, colorHex: shirtHex });
+
+  const neckGeo = new THREE.CylinderGeometry(0.056, 0.068, 0.14, 10);
+  neckGeo.translate(0, 1.39, 0);
+  torsoParts.push({ geo: neckGeo, colorHex: skinHex });
 
   if (archetype === 'jason' || archetype === 'lucia') {
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.032, 6, 12), jacketMat);
-    collar.rotation.x = Math.PI * 0.5;
-    collar.position.set(0, 1.36, 0);
-    group.add(collar);
+    const collarGeo = new THREE.TorusGeometry(0.115, 0.024, 6, 12);
+    collarGeo.rotateX(Math.PI * 0.5);
+    collarGeo.translate(0, 1.35, 0);
+    torsoParts.push({ geo: collarGeo, colorHex: jacketHex });
   }
 
-  // Smooth Capsule Arms pivoted at shoulder (y = 1.34) — merged 1 draw call per arm + weapon_mount on arm_r
+  const torso = new THREE.Mesh(mergeColoredBufferGeometries(torsoParts), charLimbMat);
+  for (const part of torsoParts) part.geo.dispose();
+  torso.castShadow = true;
+  group.add(torso);
+  void shirtMat;
+
+  // Smooth Capsule Arms tucked into shoulder sockets (ax = ±0.205, y = 1.29) + weapon_mount on arm_r
   const armSpecs: readonly [string, number][] = [
-    ['arm_l', -0.26],
-    ['arm_r', 0.26],
+    ['arm_l', -0.205],
+    ['arm_r', 0.205],
   ];
   for (const [armName, ax] of armSpecs) {
-    const sleeveGeo = new THREE.CapsuleGeometry(0.064, 0.1, 4, 8);
-    sleeveGeo.translate(0, -0.1, 0);
-    const forearmGeo = new THREE.CapsuleGeometry(0.052, 0.28, 4, 8);
-    forearmGeo.translate(0, -0.32, 0);
-    const handGeo = new THREE.SphereGeometry(0.052, 8, 6);
-    handGeo.translate(0, -0.5, 0);
+    const sleeveGeo = new THREE.CapsuleGeometry(0.062, 0.12, 4, 8);
+    sleeveGeo.translate(0, -0.07, 0);
+    const forearmGeo = new THREE.CapsuleGeometry(0.048, 0.28, 4, 8);
+    forearmGeo.translate(0, -0.3, 0);
+    const handGeo = new THREE.SphereGeometry(0.048, 8, 6);
+    handGeo.translate(0, -0.47, 0);
 
     const armMesh = new THREE.Mesh(
       mergeColoredBufferGeometries([
@@ -934,44 +975,50 @@ export function createProceduralCharacterMesh(
     forearmGeo.dispose();
     handGeo.dispose();
     armMesh.name = armName;
-    armMesh.position.set(ax, 1.34, 0);
+    armMesh.position.set(ax, 1.29, 0);
     armMesh.castShadow = true;
 
     if (armName === 'arm_r') {
       const weaponMount = new THREE.Group();
       weaponMount.name = 'weapon_mount';
-      weaponMount.position.set(0, -0.5, 0.08);
+      weaponMount.position.set(0, -0.47, 0.08);
       armMesh.add(weaponMount);
     }
 
     group.add(armMesh);
   }
 
-  // Smooth Head & sculpted hair / ponytail / police cap + Vice City aviator sunglasses — merged 1 draw call
+  // Smooth Head & sculpted hair / ponytail / police cap + sleek narrow Vice City aviators — merged 1 draw call
   const headParts: Array<{ geo: THREE.BufferGeometry; colorHex: number }> = [];
-  const headGeo = new THREE.SphereGeometry(0.142, 12, 10);
+  const headGeo = new THREE.SphereGeometry(0.138, 12, 10);
   headGeo.translate(0, 1.54, 0);
   headParts.push({ geo: headGeo, colorHex: skinHex });
 
   if (archetype === 'police_officer') {
-    const capGeo = new THREE.CylinderGeometry(0.15, 0.16, 0.1, 10);
+    const capGeo = new THREE.CylinderGeometry(0.146, 0.156, 0.095, 10);
     capGeo.translate(0, 1.65, 0);
     headParts.push({ geo: capGeo, colorHex: shirtHex });
   } else {
-    const hairGeo = new THREE.SphereGeometry(0.152, 12, 10);
+    const hairGeo = new THREE.SphereGeometry(0.148, 12, 10);
     hairGeo.translate(0, 1.58, -0.02);
     headParts.push({ geo: hairGeo, colorHex: hairHex });
 
     if (archetype === 'lucia') {
-      const ponytailGeo = new THREE.CapsuleGeometry(0.055, 0.18, 4, 8);
+      const ponytailGeo = new THREE.CapsuleGeometry(0.052, 0.18, 4, 8);
       ponytailGeo.rotateX(0.45);
-      ponytailGeo.translate(0, 1.48, -0.16);
+      ponytailGeo.translate(0, 1.48, -0.15);
       headParts.push({ geo: ponytailGeo, colorHex: hairHex });
     }
 
-    const glassesGeo = new THREE.BoxGeometry(0.21, 0.05, 0.06);
-    glassesGeo.translate(0, 1.55, 0.12);
-    headParts.push({ geo: glassesGeo, colorHex: 0x0b0e14 });
+    // Sleek narrow dark aviators (slim twin lenses + delicate metal brow bar)
+    for (const lx of [-0.044, 0.044]) {
+      const lensGeo = new THREE.BoxGeometry(0.068, 0.024, 0.018);
+      lensGeo.translate(lx, 1.552, 0.132);
+      headParts.push({ geo: lensGeo, colorHex: 0x10141c });
+    }
+    const browBarGeo = new THREE.BoxGeometry(0.158, 0.008, 0.016);
+    browBarGeo.translate(0, 1.564, 0.132);
+    headParts.push({ geo: browBarGeo, colorHex: 0x242a34 });
   }
 
   const headMesh = new THREE.Mesh(mergeColoredBufferGeometries(headParts), charLimbMat);
@@ -980,7 +1027,7 @@ export function createProceduralCharacterMesh(
   group.add(headMesh);
 
   const shadowPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.95, 0.95),
+    new THREE.PlaneGeometry(1.1, 1.1),
     getContactShadowMaterial()
   );
   shadowPlane.name = 'contact_shadow';

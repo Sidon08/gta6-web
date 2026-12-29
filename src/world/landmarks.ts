@@ -7,8 +7,13 @@
 
 import * as THREE from 'three';
 import type { IPhysicsSystem, Vec3 } from '../core/contracts/index.js';
-import { createNeonSignMesh, mergeSimpleBufferGeometries } from './procedural-buildings.js';
+import {
+  createNeonSignMesh,
+  createPalmSharedGeometries,
+  mergeSimpleBufferGeometries,
+} from './procedural-buildings.js';
 import { createSeededRng, ProceduralMaterialPalette } from './procedural-textures.js';
+import { LAND_ELEVATION_Y, SIDEWALK_STEP_Y, VICE_ROAD_LAYOUT } from './terrain.js';
 
 export interface CollectibleSpec {
   readonly id: string;
@@ -174,6 +179,9 @@ export class ViceLandmarksAndCoast {
   private readonly cafeTableInstanced: THREE.InstancedMesh;
   private readonly streetFurnitureInstanced: THREE.InstancedMesh;
   private readonly flamingoInstanced: THREE.InstancedMesh;
+  private readonly downtownPalmTrunkInstanced: THREE.InstancedMesh;
+  private readonly downtownPalmCanopyInstanced: THREE.InstancedMesh;
+  private readonly downtownPlanterInstanced: THREE.InstancedMesh;
   private readonly collectedFlamingos = new Set<string>();
 
   // Active Street Race Checkpoint visuals (hidden when currentPos === null)
@@ -496,6 +504,80 @@ export class ViceLandmarksAndCoast {
     this.flamingoInstanced.count = COLLECTIBLES.length;
     this.flamingoInstanced.frustumCulled = false;
 
+    // 7b. Downtown Ave A Royal Palms + Concrete Planters (3 InstancedMesh draw calls)
+    const downtownPalmBundle = createPalmSharedGeometries(palette);
+    const downtownPalmPositions: { x: number; z: number; rotY: number; scale: number }[] = [];
+    for (let z = -160; z <= 160; z += 28) {
+      let nearCross = false;
+      for (const cz of VICE_ROAD_LAYOUT.CROSS_STREETS_Z) {
+        if (Math.abs(z - cz) < 18) {
+          nearCross = true;
+          break;
+        }
+      }
+      if (nearCross) continue;
+      for (const px of [
+        VICE_ROAD_LAYOUT.DOWNTOWN_AVE_A_X - 15.2,
+        VICE_ROAD_LAYOUT.DOWNTOWN_AVE_A_X + 15.2,
+      ]) {
+        const hVar = 0.94 + Math.abs(Math.sin(z * 0.17 + px * 0.11)) * 0.22;
+        downtownPalmPositions.push({
+          x: px,
+          z,
+          rotY: Math.abs(Math.sin(z * 0.31 + px)) * Math.PI * 2,
+          scale: hVar,
+        });
+      }
+    }
+    const dtPalmCount = Math.max(1, downtownPalmPositions.length);
+    this.downtownPalmTrunkInstanced = new THREE.InstancedMesh(
+      downtownPalmBundle.trunkGeometry,
+      downtownPalmBundle.trunkMaterial,
+      dtPalmCount
+    );
+    this.downtownPalmCanopyInstanced = new THREE.InstancedMesh(
+      downtownPalmBundle.canopyGeometry,
+      downtownPalmBundle.canopyMaterial,
+      dtPalmCount
+    );
+    const planterGeo = new THREE.CylinderGeometry(0.95, 1.05, 0.52, 8);
+    planterGeo.translate(0, 0.26, 0);
+    const planterMat = new THREE.MeshStandardMaterial({
+      color: 0x8a857d,
+      roughness: 0.88,
+      metalness: 0.05,
+    });
+    this.downtownPlanterInstanced = new THREE.InstancedMesh(planterGeo, planterMat, dtPalmCount);
+    this.downtownPalmTrunkInstanced.frustumCulled = false;
+    this.downtownPalmCanopyInstanced.frustumCulled = false;
+    this.downtownPlanterInstanced.frustumCulled = false;
+    this.downtownPalmTrunkInstanced.castShadow = true;
+    this.downtownPalmCanopyInstanced.castShadow = true;
+
+    const dtPalmBaseY = LAND_ELEVATION_Y + SIDEWALK_STEP_Y;
+    for (let i = 0; i < downtownPalmPositions.length; i++) {
+      const p = downtownPalmPositions[i];
+      if (!p) continue;
+      this.dummy.position.set(p.x, dtPalmBaseY + 0.35, p.z);
+      this.dummy.rotation.set(0, p.rotY, 0);
+      this.dummy.scale.set(p.scale, p.scale * 1.15, p.scale);
+      this.dummy.updateMatrix();
+      this.downtownPalmTrunkInstanced.setMatrixAt(i, this.dummy.matrix);
+      this.downtownPalmCanopyInstanced.setMatrixAt(i, this.dummy.matrix);
+
+      this.dummy.position.set(p.x, dtPalmBaseY, p.z);
+      this.dummy.rotation.set(0, p.rotY, 0);
+      this.dummy.scale.set(1, 1, 1);
+      this.dummy.updateMatrix();
+      this.downtownPlanterInstanced.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.downtownPalmTrunkInstanced.count = downtownPalmPositions.length;
+    this.downtownPalmCanopyInstanced.count = downtownPalmPositions.length;
+    this.downtownPlanterInstanced.count = downtownPalmPositions.length;
+    this.downtownPalmTrunkInstanced.instanceMatrix.needsUpdate = true;
+    this.downtownPalmCanopyInstanced.instanceMatrix.needsUpdate = true;
+    this.downtownPlanterInstanced.instanceMatrix.needsUpdate = true;
+
     // 8. Street Race Checkpoint Ring + Light Column + Directional Arrow (hidden when inactive)
     this.raceRingMesh = new THREE.Mesh(
       new THREE.TorusGeometry(6.5, 0.26, 12, 32),
@@ -533,6 +615,9 @@ export class ViceLandmarksAndCoast {
       this.cafeTableInstanced,
       this.streetFurnitureInstanced,
       this.flamingoInstanced,
+      this.downtownPalmTrunkInstanced,
+      this.downtownPalmCanopyInstanced,
+      this.downtownPlanterInstanced,
       this.raceRingMesh,
       this.raceColumnMesh,
       this.raceArrowMesh
@@ -817,6 +902,9 @@ export class ViceLandmarksAndCoast {
     this.cafeTableInstanced.dispose();
     this.streetFurnitureInstanced.dispose();
     this.flamingoInstanced.dispose();
+    this.downtownPalmTrunkInstanced.dispose();
+    this.downtownPalmCanopyInstanced.dispose();
+    this.downtownPlanterInstanced.dispose();
     this.rootGroup.clear();
   }
 }

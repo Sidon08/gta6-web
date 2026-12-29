@@ -1061,45 +1061,48 @@ export const VICE_UI_STYLES = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 14px 22px 0;
+  gap: 12px;
+  padding: 12px 18px 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(6, 8, 13, 0.75);
 }
 
 .gta6-pause-brand {
   font-family: 'Oswald', 'Barlow Condensed', system-ui, sans-serif;
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 800;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.15em;
   background: linear-gradient(135deg, #ff7e5f, #feb47b);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
-  padding-bottom: 12px;
+  padding-bottom: 11px;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .gta6-pause-tabs {
   display: flex;
   align-items: stretch;
-  gap: 4px;
-  overflow-x: auto;
+  justify-content: center;
+  gap: 2px;
   flex: 1;
+  min-width: 0;
 }
 
 .gta6-pause-tab {
   background: transparent;
   border: none;
   border-bottom: 2px solid transparent;
-  padding: 8px 12px 12px;
+  padding: 8px 11px 11px;
   color: rgba(244, 245, 247, 0.62);
   font-family: 'Oswald', 'Barlow Condensed', system-ui, sans-serif;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: color 0.14s ease, border-color 0.14s ease;
 }
 

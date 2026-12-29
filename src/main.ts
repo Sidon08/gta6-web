@@ -412,9 +412,20 @@ export class GameRuntime {
     this.subscribeEvents();
     this.bindInputListeners();
 
-    const loadedSave = await this.gameplay.loadFromLocalOrCloud().catch(() => false);
-    this.ui.setTitleHasSave(loadedSave);
-    this.worldSystem.setCollectedFlamingos(new Set(this.gameplay.getCollectedFlamingos()));
+    const hasRealDomCanvas =
+      typeof document !== 'undefined' &&
+      typeof (this.canvas as { getBoundingClientRect?: unknown }).getBoundingClientRect === 'function';
+
+    if (hasRealDomCanvas) {
+      const hasLocalSave =
+        typeof globalThis.localStorage !== 'undefined' &&
+        globalThis.localStorage.getItem('gta6_vice_save_v1') !== null;
+      this.ui.setTitleHasSave(hasLocalSave);
+    } else {
+      const loadedSave = await this.gameplay.loadFromLocalOrCloud().catch(() => false);
+      this.ui.setTitleHasSave(loadedSave);
+      this.worldSystem.setCollectedFlamingos(new Set(this.gameplay.getCollectedFlamingos()));
+    }
 
     const availableMissions = this.gameplay.getAvailableMissions();
     const starterMission = availableMissions[0];
@@ -429,10 +440,6 @@ export class GameRuntime {
     this.prevMotionPos = { ...activeProfile.position };
     this.lastDistrictId = computeDistrictAt(activeProfile.position.x, activeProfile.position.z);
     this.refreshGpsRoute(activeProfile.position);
-
-    const hasRealDomCanvas =
-      typeof document !== 'undefined' &&
-      typeof (this.canvas as { getBoundingClientRect?: unknown }).getBoundingClientRect === 'function';
 
     if (hasRealDomCanvas) {
       this.ui.showTitleScreen();
@@ -1347,22 +1354,26 @@ export class GameRuntime {
 
     // 4. Waypoint / Mission target glowing 3D pillar
     if (this.waypointPillar) {
-      const mission = this.gameplay.getActiveMission();
-      const targetPos =
-        this.ui.waypoint !== null
-          ? { x: this.ui.waypoint.x, y: 0, z: this.ui.waypoint.y }
-          : mission?.currentObjective?.targetPosition ?? null;
-      if (targetPos) {
-        const groundY = this.worldSystem.getGroundHeightAt(targetPos.x, targetPos.z);
-        this.waypointPillar.visible = true;
-        this.waypointPillar.position.set(targetPos.x, groundY, targetPos.z);
-        const pulse = 1 + Math.sin(this.elapsedSec * 4.5) * 0.14;
-        this.waypointPillar.scale.set(pulse, 1, pulse);
-        if (this.waypointPillarMat) {
-          this.waypointPillarMat.opacity = 0.34 + Math.sin(this.elapsedSec * 4.5) * 0.12;
-        }
-      } else {
+      if (this.ui.isTitleScreenVisible()) {
         this.waypointPillar.visible = false;
+      } else {
+        const mission = this.gameplay.getActiveMission();
+        const targetPos =
+          this.ui.waypoint !== null
+            ? { x: this.ui.waypoint.x, y: 0, z: this.ui.waypoint.y }
+            : mission?.currentObjective?.targetPosition ?? null;
+        if (targetPos) {
+          const groundY = this.worldSystem.getGroundHeightAt(targetPos.x, targetPos.z);
+          this.waypointPillar.visible = true;
+          this.waypointPillar.position.set(targetPos.x, groundY, targetPos.z);
+          const pulse = 1 + Math.sin(this.elapsedSec * 4.5) * 0.14;
+          this.waypointPillar.scale.set(pulse, 1, pulse);
+          if (this.waypointPillarMat) {
+            this.waypointPillarMat.opacity = 0.34 + Math.sin(this.elapsedSec * 4.5) * 0.12;
+          }
+        } else {
+          this.waypointPillar.visible = false;
+        }
       }
     }
   }
@@ -1836,17 +1847,55 @@ export class GameRuntime {
       onStartRace: (raceId: string) => {
         if (this.gameplay.startRace(raceId)) {
           this.ui.setScreen('hud');
-          const active = this.gameplay.getActiveProtagonist();
           const race = this.gameplay.getActiveRace();
-          this.worldSystem.setRaceCheckpoint(
-            race?.currentCheckpoint ?? null,
-            race?.nextCheckpoint ?? null
-          );
-          this.refreshGpsRoute(active.position);
-          this.audio.playUiClick('confirm');
           if (race) {
+            const cp1 = race.currentCheckpoint;
+            const cp2 = race.nextCheckpoint;
+            let dx = 0;
+            let dz = -1;
+            if (cp2) {
+              const vx = cp2.x - cp1.x;
+              const vz = cp2.z - cp1.z;
+              const len = Math.hypot(vx, vz);
+              if (len > 0.01) {
+                dx = vx / len;
+                dz = vz / len;
+              }
+            }
+            const gx = cp1.x - dx * 16;
+            const gz = cp1.z - dz * 16;
+            const gy = this.worldSystem.getGroundHeightAt(gx, gz) + 0.9;
+            const headingRad = Math.atan2(dx, dz);
+            const gridPos: Vec3 = { x: gx, y: gy, z: gz };
+
+            const activeVeh = this.gameplay.protagonists.getActiveVehicleHandle();
+            if (activeVeh !== null) {
+              this.gameplay.fastTravelTo(gridPos);
+              const half = headingRad * 0.5;
+              const rot = { x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) };
+              this.physics.teleportVehicle(activeVeh, gridPos, rot);
+              const activeProf = this.gameplay.getActiveProtagonist();
+              const vehEid =
+                this.stolenVehicles.get(activeVeh)?.entityId ?? activeProf.personalVehicleEntityId;
+              if (vehEid !== null) {
+                this.ecsWorld.setTransform(vehEid, gridPos, rot);
+              }
+            } else {
+              this.gameplay.requestMechanicDelivery(gridPos, headingRad);
+              this.gameplay.fastTravelTo({ x: gx + 2.2, y: gy + 0.3, z: gz });
+              void this.gameplay.tryEnterOrExitNearestVehicle();
+            }
+
+            this.input.cameraYawRad = headingRad;
+            this.lastPointerMoveSec = -10;
+            this.prevMotionPos = { ...gridPos };
+            this.lastDistrictId = computeDistrictAt(gridPos.x, gridPos.z);
+            this.worldSystem.updateStreamingAnchor(gridPos, { x: dx, y: dz });
+            this.worldSystem.setRaceCheckpoint(race.currentCheckpoint, race.nextCheckpoint);
+            this.refreshGpsRoute(gridPos);
             this.ui.showBanner('STREET RACE', race.title, 'pink', 2800);
           }
+          this.audio.playUiClick('confirm');
         }
       },
       onCancelRace: () => {

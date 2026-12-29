@@ -91,13 +91,13 @@ const QUALITY_PRESETS: Record<GraphicsQuality, GraphicsSettings> = {
 
 const PAUSE_TABS: readonly { readonly id: PauseTabId; readonly label: string }[] = [
   { id: 'map', label: 'MAP' },
-  { id: 'contracts', label: 'CONTRACTS & RACES' },
-  { id: 'stats', label: 'STATS & PROFILE' },
-  { id: 'shop', label: 'SHOP & GARAGE' },
-  { id: 'audio', label: 'AUDIO & RADIO' },
-  { id: 'graphics', label: 'GRAPHICS & WORLD' },
+  { id: 'contracts', label: 'CONTRACTS' },
+  { id: 'stats', label: 'STATS' },
+  { id: 'shop', label: 'SHOP' },
+  { id: 'audio', label: 'AUDIO' },
+  { id: 'graphics', label: 'GRAPHICS' },
   { id: 'controls', label: 'CONTROLS' },
-  { id: 'save', label: 'CLOUD SAVE' },
+  { id: 'save', label: 'SAVE' },
 ];
 
 const MAP_POIS: readonly { readonly name: string; readonly sub: string; readonly pos: Vec2 }[] = [

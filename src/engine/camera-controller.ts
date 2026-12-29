@@ -65,7 +65,7 @@ export class CameraController {
   private baseFovOffset = 0;
   private titleOrbitActive = false;
   private titleOrbitAngle = 0.45;
-  private readonly titleOrbitAnchor = new THREE.Vector3(255, 14, -20);
+  private readonly titleOrbitAnchor = new THREE.Vector3(262, 10, -25);
 
   private readonly currentPos = new THREE.Vector3(0, 6, 12);
   private readonly desiredPos = new THREE.Vector3(0, 6, 12);
@@ -164,7 +164,7 @@ export class CameraController {
     if (anchor) {
       this.titleOrbitAnchor.set(anchor.x, anchor.y, anchor.z);
     } else {
-      this.titleOrbitAnchor.set(255, 14, -20);
+      this.titleOrbitAnchor.set(262, 10, -25);
     }
     if (active) {
       this.state = {
@@ -219,14 +219,14 @@ export class CameraController {
       this.updateTransition(dt);
     } else if (this.titleOrbitActive) {
       this.titleOrbitAngle += 0.09 * dt;
-      const radius = 78;
+      const radius = 52;
       const ox = this.titleOrbitAnchor.x + Math.cos(this.titleOrbitAngle) * radius;
       const oz = this.titleOrbitAnchor.z + Math.sin(this.titleOrbitAngle) * radius;
-      const oy = this.titleOrbitAnchor.y + 18 + Math.sin(this.titleOrbitAngle * 0.5) * 4;
+      const oy = this.titleOrbitAnchor.y + 10 + Math.sin(this.titleOrbitAngle * 0.5) * 2.5;
       this.currentPos.set(ox, oy, oz);
       this.currentTarget.set(
         this.titleOrbitAnchor.x,
-        this.titleOrbitAnchor.y - 2,
+        this.titleOrbitAnchor.y - 1.5,
         this.titleOrbitAnchor.z
       );
     } else {

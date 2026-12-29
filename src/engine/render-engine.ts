@@ -139,9 +139,13 @@ export class RenderEngine implements IRenderEngine {
   private readonly headlightTargetRight = new THREE.Object3D();
 
   private readonly nitroConeGeo: THREE.ConeGeometry;
+  private readonly nitroCoreGeo: THREE.ConeGeometry;
   private readonly nitroFlameMat: THREE.MeshBasicMaterial;
+  private readonly nitroCoreMat: THREE.MeshBasicMaterial;
   private readonly nitroFlameLeft: THREE.Mesh;
   private readonly nitroFlameRight: THREE.Mesh;
+  private readonly nitroCoreLeft: THREE.Mesh;
+  private readonly nitroCoreRight: THREE.Mesh;
   private readonly oceanUniformState: OceanUniformState = {
     timeSeconds: 0,
     waveAmplitudeScale: 1,
@@ -274,22 +278,43 @@ export class RenderEngine implements IRenderEngine {
     this.headlightRight.target = this.headlightTargetRight;
     this.scene.add(this.headlightRight, this.headlightTargetRight);
 
-    // Pre-allocated Twin Nitro Exhaust Flames
-    this.nitroConeGeo = new THREE.ConeGeometry(0.16, 1.45, 10);
+    // Pre-allocated Twin Nitro Exhaust Flames (layered warm amber core + soft blue-cyan outer cone <= 0.85m)
+    this.nitroConeGeo = new THREE.ConeGeometry(0.11, 0.78, 10);
     this.nitroConeGeo.rotateX(Math.PI / 2);
+    this.nitroConeGeo.translate(0, 0, 0.39);
     this.nitroFlameMat = new THREE.MeshBasicMaterial({
-      color: 0x38f2ff,
+      color: 0x38c8ff,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.42,
       depthWrite: false,
       toneMapped: false,
     });
+
+    this.nitroCoreGeo = new THREE.ConeGeometry(0.058, 0.5, 8);
+    this.nitroCoreGeo.rotateX(Math.PI / 2);
+    this.nitroCoreGeo.translate(0, 0, 0.25);
+    this.nitroCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xffa838,
+      transparent: true,
+      opacity: 0.84,
+      depthWrite: false,
+      toneMapped: false,
+    });
+
     this.nitroFlameLeft = new THREE.Mesh(this.nitroConeGeo, this.nitroFlameMat);
     this.nitroFlameLeft.visible = false;
     this.nitroFlameLeft.frustumCulled = false;
+    this.nitroCoreLeft = new THREE.Mesh(this.nitroCoreGeo, this.nitroCoreMat);
+    this.nitroCoreLeft.frustumCulled = false;
+    this.nitroFlameLeft.add(this.nitroCoreLeft);
+
     this.nitroFlameRight = new THREE.Mesh(this.nitroConeGeo, this.nitroFlameMat);
     this.nitroFlameRight.visible = false;
     this.nitroFlameRight.frustumCulled = false;
+    this.nitroCoreRight = new THREE.Mesh(this.nitroCoreGeo, this.nitroCoreMat);
+    this.nitroCoreRight.frustumCulled = false;
+    this.nitroFlameRight.add(this.nitroCoreRight);
+
     this.scene.add(this.nitroFlameLeft, this.nitroFlameRight);
   }
 
@@ -734,15 +759,14 @@ export class RenderEngine implements IRenderEngine {
     const rx = -fz / rLen;
     const rz = fx / rLen;
 
-    const rearX = pos.x - fx * 2.25;
+    const rearX = pos.x - fx * 1.98;
     const rearY = pos.y + 0.14;
-    const rearZ = pos.z - fz * 2.25;
+    const rearZ = pos.z - fz * 1.98;
 
-    const pulse = 0.85 + 0.45 * Math.abs(Math.sin(this._elapsedSeconds * 38));
-    const widthPulse = 0.88 + 0.25 * Math.cos(this._elapsedSeconds * 47);
-    this.nitroFlameMat.color.setHex(
-      Math.sin(this._elapsedSeconds * 42) > -0.35 ? 0x38f2ff : 0xff9e38
-    );
+    const pulse = 0.78 + 0.27 * Math.abs(Math.sin(this._elapsedSeconds * 36));
+    const widthPulse = 0.9 + 0.18 * Math.cos(this._elapsedSeconds * 44);
+    this.nitroFlameMat.opacity = 0.36 + 0.12 * Math.sin(this._elapsedSeconds * 40);
+    this.nitroCoreMat.opacity = 0.78 + 0.16 * Math.cos(this._elapsedSeconds * 48);
 
     const lx = rearX - rx * 0.42;
     const lz = rearZ - rz * 0.42;
@@ -964,7 +988,9 @@ export class RenderEngine implements IRenderEngine {
     this.headlightLeft.dispose();
     this.headlightRight.dispose();
     this.nitroConeGeo.dispose();
+    this.nitroCoreGeo.dispose();
     this.nitroFlameMat.dispose();
+    this.nitroCoreMat.dispose();
 
     if (this.postProcessing) {
       this.postProcessing.dispose();

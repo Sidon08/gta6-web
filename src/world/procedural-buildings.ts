@@ -137,6 +137,13 @@ export function createArtDecoHotelMesh(
   canopyGeo.translate(width * 0.5 + 1.6, 3.6, 0);
   trimGeos.push(canopyGeo);
 
+  // Neon sign backing box merged into trimMesh (-1 draw call per hotel)
+  const signW = 6.2;
+  const signH = 2.1;
+  const signBackingGeo = new THREE.BoxGeometry(0.22, signH + 0.28, signW + 0.28);
+  signBackingGeo.translate(width * 0.5 + 1.2, 4.9, 0);
+  trimGeos.push(signBackingGeo);
+
   const trimMesh = new THREE.Mesh(mergeSimpleBufferGeometries(trimGeos), trimMat);
   for (const g of trimGeos) g.dispose();
   group.add(trimMesh);
@@ -166,19 +173,28 @@ export function createArtDecoHotelMesh(
   for (const g of neonGeos) g.dispose();
   group.add(neonMesh);
 
-  // Front neon signboard
+  // Front neon signboard face (backing already merged into trimMesh)
   const title = options.label ?? HOTEL_NAMES[seed % HOTEL_NAMES.length] ?? 'OCEAN VIEW';
-  const sign = createNeonSignMesh({
+  const signTex = generateNeonSignTexture({
     title,
     subtitle: 'SOUTH BEACH',
     primaryHex: `#${neonHex.toString(16).padStart(6, '0')}`,
     secondaryHex: '#00f0ff',
-    width: 6.2,
-    height: 2.1,
   });
-  sign.position.set(width * 0.5 + 1.2, 4.9, 0);
-  sign.rotation.y = Math.PI * 0.5;
-  group.add(sign);
+  const signFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(signW, signH),
+    new THREE.MeshStandardMaterial({
+      map: signTex,
+      emissiveMap: signTex,
+      emissive: new THREE.Color(0xffffff),
+      emissiveIntensity: 2.4,
+      roughness: 0.25,
+      metalness: 0.1,
+    })
+  );
+  signFace.position.set(width * 0.5 + 1.32, 4.9, 0);
+  signFace.rotation.y = Math.PI * 0.5;
+  group.add(signFace);
 
   return group;
 }
@@ -602,37 +618,39 @@ export function createCausewayBridgeMesh(
   deck.receiveShadow = true;
   group.add(deck);
 
-  // Side barriers
-  const railGeo = new THREE.BoxGeometry(spanLength, 1.1, 0.6);
-  const northRail = new THREE.Mesh(railGeo, concreteMat);
-  northRail.position.set(0, 1.0, -17.7);
-  group.add(northRail);
+  // Side barriers, twin support piers & cable-stayed A-frame pylon merged into 1 concrete draw call
+  const concreteParts: THREE.BufferGeometry[] = [];
+  const northRailGeo = new THREE.BoxGeometry(spanLength, 1.1, 0.6);
+  northRailGeo.translate(0, 1.0, -17.7);
+  concreteParts.push(northRailGeo);
 
-  const southRail = new THREE.Mesh(railGeo, concreteMat);
-  southRail.position.set(0, 1.0, 17.7);
-  group.add(southRail);
+  const southRailGeo = new THREE.BoxGeometry(spanLength, 1.1, 0.6);
+  southRailGeo.translate(0, 1.0, 17.7);
+  concreteParts.push(southRailGeo);
 
-  // Twin support piers extending down into Biscayne Bay
   for (const px of [-spanLength * 0.32, spanLength * 0.32]) {
     for (const pz of [-12, 12]) {
-      const pier = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.8, 16, 10), concreteMat);
-      pier.position.set(px, -8.5, pz);
-      group.add(pier);
+      const pierGeo = new THREE.CylinderGeometry(1.4, 1.8, 16, 10);
+      pierGeo.translate(px, -8.5, pz);
+      concreteParts.push(pierGeo);
     }
   }
 
-  // Cable-stayed A-frame pylon at center
-  const pylonL = new THREE.Mesh(new THREE.BoxGeometry(1.8, 22, 1.8), concreteMat);
-  pylonL.position.set(0, 11, -17.5);
-  group.add(pylonL);
+  const pylonLGeo = new THREE.BoxGeometry(1.8, 22, 1.8);
+  pylonLGeo.translate(0, 11, -17.5);
+  concreteParts.push(pylonLGeo);
 
-  const pylonR = new THREE.Mesh(new THREE.BoxGeometry(1.8, 22, 1.8), concreteMat);
-  pylonR.position.set(0, 11, 17.5);
-  group.add(pylonR);
+  const pylonRGeo = new THREE.BoxGeometry(1.8, 22, 1.8);
+  pylonRGeo.translate(0, 11, 17.5);
+  concreteParts.push(pylonRGeo);
 
-  const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.6, 36.8), concreteMat);
-  crossBeam.position.set(0, 21.5, 0);
-  group.add(crossBeam);
+  const crossBeamGeo = new THREE.BoxGeometry(1.6, 1.6, 36.8);
+  crossBeamGeo.translate(0, 21.5, 0);
+  concreteParts.push(crossBeamGeo);
+
+  const concreteMesh = new THREE.Mesh(mergeSimpleBufferGeometries(concreteParts), concreteMat);
+  for (const g of concreteParts) g.dispose();
+  group.add(concreteMesh);
 
   // Neon cyan architectural strip along bridge edge
   const neonStrip = new THREE.Mesh(
@@ -660,26 +678,30 @@ export function createLifeguardTowerMesh(palette: ProceduralMaterialPalette, see
   );
   const wood = palette.getStandardMaterial('palm_bark', seed + 1);
 
+  const woodParts: THREE.BufferGeometry[] = [];
   for (const sx of [-1.4, 1.4]) {
     for (const sz of [-1.4, 1.4]) {
-      const stilt = new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.4, 0.24), wood);
-      stilt.position.set(sx, 1.7, sz);
-      group.add(stilt);
+      const stiltGeo = new THREE.BoxGeometry(0.24, 3.4, 0.24);
+      stiltGeo.translate(sx, 1.7, sz);
+      woodParts.push(stiltGeo);
     }
   }
+  const deckGeo = new THREE.BoxGeometry(3.8, 0.25, 3.8);
+  deckGeo.translate(0, 3.4, 0);
+  woodParts.push(deckGeo);
+  const woodMesh = new THREE.Mesh(mergeSimpleBufferGeometries(woodParts), wood);
+  for (const g of woodParts) g.dispose();
+  group.add(woodMesh);
 
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.25, 3.8), wood);
-  deck.position.y = 3.4;
-  group.add(deck);
-
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.4, 2.6), pastel);
-  cabin.position.y = 4.7;
-  group.add(cabin);
-
-  const roof = new THREE.Mesh(new THREE.ConeGeometry(2.5, 1.2, 4), pastel);
-  roof.rotation.y = Math.PI * 0.25;
-  roof.position.y = 6.5;
-  group.add(roof);
+  const cabinGeo = new THREE.BoxGeometry(2.6, 2.4, 2.6);
+  cabinGeo.translate(0, 4.7, 0);
+  const roofGeo = new THREE.ConeGeometry(2.5, 1.2, 4);
+  roofGeo.rotateY(Math.PI * 0.25);
+  roofGeo.translate(0, 6.5, 0);
+  const pastelMesh = new THREE.Mesh(mergeSimpleBufferGeometries([cabinGeo, roofGeo]), pastel);
+  cabinGeo.dispose();
+  roofGeo.dispose();
+  group.add(pastelMesh);
 
   return group;
 }
